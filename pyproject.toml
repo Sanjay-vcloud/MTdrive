@@ -1,0 +1,21 @@
+[project]
+name = "mtdrive"
+version = "0.1.0"
+description = "Personal cloud storage that uses Telegram as a backend to store and retrieve files."
+readme = "README.md"
+authors = [
+    { name = "sanjay vijayakumar", email = "email2sanjayv@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "dotenv>=0.9.9",
+    "rich>=15.0.0",
+    "telethon>=1.46.0",
+]
+
+[project.scripts]
+mtdrive = "mtdrive.main:run"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
