@@ -2,13 +2,17 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-DATA_DIR = Path(
-    os.environ.get("MTDRIVE_DATA_DIR", Path.home() / ".mtdrive")
-).expanduser().resolve()
+DATA_DIR = (
+    Path(os.environ.get("MTDRIVE_DATA_DIR", Path.home() / ".mtdrive"))
+    .expanduser()
+    .resolve()
+)
 
 
 @dataclass(frozen=True)
 class AccountDetails:
+    """Local account details used by the status display."""
+
     account_id: int
     first_name: str | None
     username: str | None
@@ -19,16 +23,37 @@ class AccountDetails:
 
 
 def account_directory(account_id: int) -> Path:
+    """Build the local data path for a Telegram account.
+
+    Args:
+        account_id: Positive Telegram account ID.
+
+    Returns:
+        The account's data directory path.
+    """
     if type(account_id) is not int or account_id <= 0:
         raise ValueError("Telegram account ID must be a positive integer.")
     return DATA_DIR / "accounts" / str(account_id)
 
 
 def _session_path(account_id: int) -> Path:
+    """Build the Telethon session path.
+
+    Args:
+        account_id: Telegram account ID.
+
+    Returns:
+        The path to the account's session file.
+    """
     return account_directory(account_id) / "MTDrive.session"
 
 
 async def add_account() -> None:
+    """Prompt for a Telegram login and save the authenticated account.
+
+    Returns:
+        None.
+    """
     from .telegram_client import connect_account
 
     async with connect_account(interactive=True, addacc=True) as client:
@@ -38,8 +63,15 @@ async def add_account() -> None:
         print(f"Logged in as {me.first_name} (ID: {me.id})")
 
 
-
 async def switch_account(account_id: int) -> None:
+    """Verify the saved Telegram session and select that account.
+
+    Args:
+        account_id: Telegram account ID to select.
+
+    Returns:
+        None.
+    """
     from .db_manager import set_active_account
     from .telegram_client import connect_account
 
@@ -48,12 +80,22 @@ async def switch_account(account_id: int) -> None:
 
     print(f"Switched to Telegram account {account_id}.")
 
+
 async def logout_account(account_id: int) -> None:
+    """Revoke a saved Telegram session and update the local account registry.
+
+    Args:
+        account_id: Telegram account ID to log out.
+
+    Returns:
+        None.
+    """
     from .db_manager import mark_account_logged_out
     from .telegram_client import connect_account
 
     async with connect_account(account_id=account_id, interactive=False) as client:
-        await client.log_out()
+        if not await client.log_out():
+            raise RuntimeError(f"Telegram could not log out account {account_id}.")
         mark_account_logged_out(account_id)
 
     print(f"Logged out of Telegram account {account_id}.")

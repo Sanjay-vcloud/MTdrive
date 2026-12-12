@@ -7,19 +7,34 @@ from .console import console
 
 
 def status_panel(active_id: int | None, accounts: list[AccountDetails]) -> None:
+    """Display the active account and details for each logged-in account.
+
+    Args:
+        active_id: Selected Telegram account ID, if any.
+        accounts: Account details from SQLite.
+
+    Returns:
+        None.
+    """
     details = Table.grid(padding=(0, 2))
     details.add_column(style="muted")
     details.add_column()
-    active = next((account for account in accounts if account.account_id == active_id), None)
+    active = next(
+        (account for account in accounts if account.account_id == active_id), None
+    )
 
     active_label = Text("None", style="muted")
     if active is not None:
         active_label = Text(str(active.account_id), style="primary")
-        active_label.append(f" · {active.first_name or 'Unnamed account'}", style="default")
+        active_label.append(
+            f" · {active.first_name or 'Unnamed account'}", style="default"
+        )
     details.add_row("Active account", active_label)
 
     if accounts:
-        table = Table(title="Logged-in accounts", title_justify="left", header_style="heading")
+        table = Table(
+            title="Logged-in accounts", title_justify="left", header_style="heading"
+        )
         table.add_column("Account", overflow="fold")
         table.add_column("Premium")
         table.add_column("Login (UTC)", overflow="fold")
@@ -38,8 +53,14 @@ def status_panel(active_id: int | None, accounts: list[AccountDetails]) -> None:
     else:
         table = Text("No logged-in accounts.", style="muted")
 
-    console.print(Panel(details, title="[heading]MTDrive Status[/]",
-                        border_style="primary", expand=False))
+    console.print(
+        Panel(
+            details,
+            title="[heading]MTDrive Status[/]",
+            border_style="primary",
+            expand=False,
+        )
+    )
     console.print(table)
 
 
@@ -48,7 +69,16 @@ def storage_panel(
     channel_name: str | None = None,
     channel_id: int | None = None,
 ) -> None:
+    """Display the local storage initialization state.
 
+    Args:
+        initialized: Whether the account has a storage channel.
+        channel_name: Channel title, when available.
+        channel_id: Channel ID, when available.
+
+    Returns:
+        None.
+    """
     table = Table.grid(padding=(0, 3))
 
     table.add_column(style="muted")
@@ -89,7 +119,16 @@ def init_panel(
     channel_id: int,
     title: str = "MTDrive",
 ) -> None:
+    """Display details of a created or selected storage channel.
 
+    Args:
+        channel_name: Channel title.
+        channel_id: Telegram channel ID.
+        title: Heading to display above the channel details.
+
+    Returns:
+        None.
+    """
     table = Table.grid(padding=(0, 3))
 
     table.add_column(style="muted")

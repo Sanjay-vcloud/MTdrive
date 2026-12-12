@@ -13,3 +13,6 @@ wheels/
 .env
 *.session
 *.session-*
+
+# Runtime logs and rotated copies
+/logs/

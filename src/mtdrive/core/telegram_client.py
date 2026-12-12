@@ -7,6 +7,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from telethon import TelegramClient
+from telethon.types import User
 
 from .account import DATA_DIR, _session_path
 from .db_manager import get_active_account, register_account
@@ -15,6 +16,11 @@ logger = logging.getLogger(__name__)
 
 
 def _get_credentials() -> tuple[int, str]:
+    """Read and validate Telegram API credentials from the environment.
+
+    Returns:
+        The numeric API ID and API hash.
+    """
     load_dotenv()
     api_id = os.getenv("TELEGRAM_API_ID", "")
     api_hash = os.getenv("TELEGRAM_API_HASH", "").strip()
@@ -23,7 +29,9 @@ def _get_credentials() -> tuple[int, str]:
     except ValueError:
         numeric_id = 0
     if numeric_id <= 0 or not api_hash:
-        raise ValueError("Set TELEGRAM_API_ID and TELEGRAM_API_HASH in the environment.")
+        raise ValueError(
+            "Set TELEGRAM_API_ID and TELEGRAM_API_HASH in the environment."
+        )
     return numeric_id, api_hash
 
 
@@ -34,13 +42,24 @@ async def connect_account(
     account_id: int | None = None,
     addacc: bool = False,
 ) -> AsyncIterator[TelegramClient]:
-    """Open a saved session or stage an interactive login, then disconnect."""
+    """Connect to a saved account or stage an interactive sign-in.
+
+    Args:
+        interactive: Allow a Telegram login prompt when there is no authorized session.
+        account_id: Explicit account ID, or None to use the active account.
+        addacc: Start a new login independently of the active account.
+
+    Yields:
+        An authenticated Telegram client, disconnected when the context exits.
+    """
     if addacc and account_id is not None:
         raise ValueError("Adding an account cannot be combined with an account ID.")
 
     api_id, api_hash = _get_credentials()
-    expected = None if addacc else (
-        account_id if account_id is not None else get_active_account()
+    expected = (
+        None
+        if addacc
+        else (account_id if account_id is not None else get_active_account())
     )
     saved_path = _session_path(expected) if expected is not None else None
     if not interactive and (saved_path is None or not saved_path.is_file()):
@@ -75,13 +94,17 @@ async def connect_account(
                 staged_path.chmod(0o600)
                 if expired_stat is not None:
                     if target.stat() != expired_stat:
-                        raise RuntimeError("The saved session changed during login. Try again.")
+                        raise RuntimeError(
+                            "The saved session changed during login. Try again."
+                        )
                     staged_path.replace(target)
                 else:
                     try:
                         target.hardlink_to(staged_path)
                     except FileExistsError:
-                        raise RuntimeError(f"Account {user.id} already has a saved session.") from None
+                        raise RuntimeError(
+                            f"Account {user.id} already has a saved session."
+                        ) from None
                 client = TelegramClient(str(target), api_id, api_hash)
                 await client.connect()
 
@@ -100,10 +123,21 @@ async def connect_account(
                 await client.disconnect()
 
 
-async def _get_user(client: TelegramClient, expected: int | None):
+async def _get_user(client: TelegramClient, expected: int | None) -> User:
+    """Verify that a connected client represents the expected Telegram user.
+
+    Args:
+        client: Connected Telegram client.
+        expected: Expected Telegram account ID, if known.
+
+    Returns:
+        The authenticated Telegram user.
+    """
     user = await client.get_me()
     if user is None or user.bot:
         raise RuntimeError("Telegram user authentication is required.")
     if expected is not None and user.id != expected:
-        raise RuntimeError(f"Expected account {expected}, but authenticated as {user.id}.")
+        raise RuntimeError(
+            f"Expected account {expected}, but authenticated as {user.id}."
+        )
     return user

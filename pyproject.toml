@@ -8,8 +8,10 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "cryptg>=0.6.1",
     "dotenv>=0.9.9",
     "rich>=15.0.0",
+    "techlabtools>=2.0.0,<3",
     "telethon>=1.46.0",
 ]
 
