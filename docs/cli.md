@@ -7,6 +7,13 @@ Use `uv run mtdrive --version` to check the installed version. Append
 Use positive numeric IDs from MTDrive for accounts, channels, jobs and backup
 messages. Numeric arguments must fit in a signed 64-bit integer. File IDs are text.
 
+## Configure Telegram
+
+Run `mtdrive configure` to save your application API ID and hash in the data
+directory’s `.env` file. The command reuses valid saved credentials. To change
+them, edit that file. Environment variables take precedence. For a Telegram
+account login, use `mtdrive account add`.
+
 ## Interactive mode
 
 Use `uv run --extra tui mtdrive interactive` or `uv run --extra tui mtdrive -i`
@@ -106,10 +113,10 @@ job remains pending. Ctrl+C can interrupt the wait.
 
 Download defaults to the original filename in the current directory. The
 destination directory must exist and the destination file must be new.
-MTDrive verifies the part sizes and available SHA-256 hashes, then assembles
-the file in the original order. Upload stages parts on disk. Download needs
-space for both the temporary parts and the assembled file in the destination
-directory.
+Download workers fetch chunks independently and write them in place in one
+private staging file. MTDrive verifies the part sizes and available SHA-256
+hashes before publishing it. Allow space for one full file in the destination
+directory. Upload stages parts on disk.
 
 ## Delete files
 

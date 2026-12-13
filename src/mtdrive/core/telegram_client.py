@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, find_dotenv
 from telethon import TelegramClient
 from telethon.types import User
 
@@ -25,9 +25,12 @@ def _get_credentials() -> tuple[int, str]:
     Returns:
         The numeric API ID and API hash.
     """
-    load_dotenv()
-    api_id = os.getenv("TELEGRAM_API_ID", "")
-    api_hash = os.getenv("TELEGRAM_API_HASH", "").strip()
+    values = dotenv_values(DATA_DIR / ".env")
+    values.update(os.environ)
+    if "TELEGRAM_API_ID" not in values or "TELEGRAM_API_HASH" not in values:
+        values = {**dotenv_values(find_dotenv()), **values}
+    api_id = values.get("TELEGRAM_API_ID") or ""
+    api_hash = (values.get("TELEGRAM_API_HASH") or "").strip()
     try:
         numeric_id = int(api_id)
     except ValueError:

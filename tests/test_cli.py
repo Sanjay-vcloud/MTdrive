@@ -41,7 +41,7 @@ class CLI(unittest.TestCase):
             telegram_client, "TelegramClient", side_effect=self.open_client
         ))
         self.enterContext(patch.object(storage, "fast_upload", self.upload))
-        self.enterContext(patch.object(storage, "fast_download", self.download))
+        self.enterContext(patch.object(storage, "download_document", self.download))
 
     def open_client(self, path, *_):
         Path(path).touch()
@@ -77,9 +77,10 @@ class CLI(unittest.TestCase):
         options["progress_bar_function"](len(data), len(data))
         return data
 
-    async def download(self, client, message, *, name, download_folder, **options):
-        Path(download_folder, name).write_bytes(message.document)
-        options["progress_bar_function"](len(message.document), len(message.document))
+    async def download(self, client, document, writer, *, start, **options):
+        writer.seek(start)
+        writer.write(document)
+        options["progress"](len(document))
 
     def send(self, target, document, *, caption, **options):
         name = getattr(document, "name", None)
@@ -111,6 +112,20 @@ class CLI(unittest.TestCase):
         self.assertEqual(actual, code, (args, output))
         self.assertNotIn("Traceback", output)
         return output
+
+    def test_configure_preserves_settings_and_reuses_saved_credentials(self):
+        path = self.root / ".env"
+        path.write_text("OTHER=keep\n")
+        secret = "ab" * 16
+        with patch("builtins.input", return_value="42"), patch(
+            "mtdrive.commands.configure.getpass", side_effect=["invalid", secret]
+        ):
+            self.cli("configure", code=1)
+            self.assertEqual(path.read_text(), "OTHER=keep\n")
+            self.assertNotIn(secret, self.cli("configure"))
+        self.assertIn("OTHER=keep", path.read_text())
+        self.assertIn("already configured", self.cli("configure"))
+        self.factory.assert_not_called()
 
     def login(self):
         self.cli("account", "add")

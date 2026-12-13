@@ -23,26 +23,45 @@ so you can recover that mapping after losing a device.
 
 ## Installation
 
-Use Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), and a Telegram
-user account. Run the following from the project root, where `pyproject.toml`
-and `uv.lock` live.
+### Guided setup
+
+Download and extract this repository (or clone it), open a terminal in its folder,
+and have your application API ID and hash ready from [Telegram](https://my.telegram.org/apps).
+
+| System | Run once |
+| --- | --- |
+| macOS or Linux | `sh setup.sh` |
+| Windows (PowerShell or Command Prompt) | `.\setup.cmd` |
+
+Setup finds or installs uv, installs MTDrive with the terminal interface, and
+prompts for the API ID and hash. The hash is hidden while you type. Setup saves
+the pair in `~/.mtdrive/.env` (or under `MTDRIVE_DATA_DIR` if set). Rerunning
+setup reuses a valid saved pair. Open a new terminal and run `mtdrive -i`,
+then choose **Accounts → Add account** to sign in.
+
+### Manual installation
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git installed,
+install MTDrive and its terminal interface once:
 
 ```sh
-uv sync --locked
-uv run mtdrive --version
-uv run mtdrive --help
+uv tool install --python 3.12 "mtdrive[tui] @ git+https://github.com/Sanjay-vcloud/MTdrive.git"
 ```
+
+If you already have this repository, run `uv tool install --python 3.12 ".[tui]"`
+from its root instead. If your shell cannot find `mtdrive` after installation,
+run `uv tool update-shell` and open a new terminal.
 
 ### Configure Telegram
 
-Obtain an API ID and API hash for your application from
-[Telegram's developer portal](https://my.telegram.org/apps). Set them in
-your shell or edit a local `.env` file in the project root. Replace both
-example values with your own.
+For a manual install, run `mtdrive configure` to save the credentials.
+MTDrive also accepts credentials from the environment. For Bash or Zsh,
+replace the examples with your own values in your private shell configuration
+and reload it.
 
-```dotenv
-TELEGRAM_API_ID=12345678
-TELEGRAM_API_HASH=replace_with_your_api_hash
+```sh
+export TELEGRAM_API_ID=12345678
+export TELEGRAM_API_HASH=replace_with_your_api_hash
 ```
 
 | Setting | Purpose |
@@ -51,18 +70,21 @@ TELEGRAM_API_HASH=replace_with_your_api_hash
 | `TELEGRAM_API_HASH` | Application credential paired with the API ID. |
 | `MTDRIVE_DATA_DIR` | Optional data directory. Defaults to `~/.mtdrive`. Export this in the shell before launching MTDrive. |
 
-The data directory is resolved before MTDrive loads Telegram credentials
-from `.env`. Changing directories gives you a different account registry.
+When running from a source checkout, you can also put the two Telegram settings
+in its local `.env` file. The data directory is resolved before MTDrive loads Telegram credentials
+from `.env`. Changing `MTDRIVE_DATA_DIR` selects a different account registry.
 Keep credentials, login codes and session files private.
 
 ## Interactive mode
 
-Open the optional full-screen interface with either command.
+Launch the dashboard from a writable directory.
 
 ```sh
-uv run --extra tui mtdrive interactive
-uv run --extra tui mtdrive -i
+mtdrive -i
 ```
+
+For a new drive, choose **Accounts → Add account**, then **Channels → Initialize**.
+On a second device with a synced drive, choose **Sync → Pull** after signing in.
 
 ![MTDrive dashboard in the Ember theme with sample files](docs/ember.png)
 
@@ -90,54 +112,56 @@ commands that share the same local data as interactive mode.
 ### 1. Sign in
 
 ```sh
-uv run mtdrive account add
-uv run mtdrive status
+mtdrive account add
+mtdrive status
 ```
 
 Follow the phone, verification code and two-step password prompts as
 applicable. Check the active account in `status`. If you already had an
-active account, use `uv run mtdrive account switch ACCOUNT_ID` to change it.
+active account, use `mtdrive account switch ACCOUNT_ID` to change it.
 
 ### 2. Choose the right starting point
 
 | Situation | Next command |
 | --- | --- |
-| First time using MTDrive | `uv run mtdrive init` creates the default private channel. |
-| Second device with an existing sync history | `uv run mtdrive sync pull` retrieves the shared index. |
-| Lost local data and have a backup | `uv run mtdrive restore --list` shows snapshots. Use `uv run mtdrive restore` for the latest. |
+| First time using MTDrive | `mtdrive init` creates the default private channel. |
+| Second device with an existing sync history | `mtdrive sync pull` retrieves the shared index. |
+| Lost local data and have a backup | `mtdrive restore --list` shows snapshots. Use `mtdrive restore` for the latest. |
 
 On a new device, pull or restore **before** running `init` to avoid creating
-a second default channel. Check the result with `uv run mtdrive channel list`.
+a second default channel. Check the result with `mtdrive channel list`.
 
 ### 3. Upload and download a file
 
-Try an existing, nonempty file. This example uses the project's README.
+Try an existing, nonempty file. Replace `./notes.txt` with a file on your computer.
 
 ```sh
-uv run mtdrive upload ./README.md --caption "MTDrive guide"
-uv run mtdrive ls --limit 10
+mtdrive upload ./notes.txt
+mtdrive ls --limit 10
 ```
 
 Copy the **file ID** from the upload result or listing. Replace `FILE_ID`
 below with that value. Choose a new output filename in an existing directory.
 
 ```sh
-uv run mtdrive download FILE_ID --output ./README.downloaded.md
+mtdrive download FILE_ID --output ./notes.downloaded.txt
 ```
 
 MTDrive refuses to overwrite an existing destination. The upload stages
-parts in a temporary directory. Allow enough free space on download for
-both the parts and the assembled file.
+parts in a temporary directory. Download workers write chunks directly to
+their final offsets in one temporary file. Allow space for one full file in
+the destination directory. MTDrive checks its size and available hashes before
+publishing it.
 
 When Telegram asks for a short pause during upload, MTDrive waits and retries
 the affected chunk automatically. If a previous run stopped, choose **Queue →
-Start / retry** or run `uv run mtdrive queue start`. Leave existing jobs in
+Start / retry** or run `mtdrive queue start`. Leave existing jobs in
 the queue to avoid adding duplicates.
 
 ### 4. Protect the index
 
 ```sh
-uv run mtdrive backup
+mtdrive backup
 ```
 
 This saves the active account's `metadata.db`, including pending queue jobs,
@@ -157,19 +181,19 @@ command to see its options.
 
 | Task | Command |
 | --- | --- |
-| Show signed-in accounts | `uv run mtdrive status` |
-| Create a separate channel | `uv run mtdrive channel create "Photos"` |
-| Change the default channel | `uv run mtdrive channel set-default CHANNEL_ID` |
-| List files alphabetically | `uv run mtdrive ls --sort name` (A–Z) or `--sort name-desc` (Z–A) |
-| List a channel's files | `uv run mtdrive ls --channel CHANNEL_ID` |
-| Upload to that channel | `uv run mtdrive upload ./photo.jpg --channel CHANNEL_ID` |
-| Queue an upload | `uv run mtdrive uploadqueue add ./archive.zip` |
-| Queue a download | `uv run mtdrive downloadqueue add FILE_ID --output ./copy.zip` |
-| Inspect pending jobs | `uv run mtdrive queue list` |
-| Run pending jobs in order | `uv run mtdrive queue start` |
-| Remove a pending job | `uv run mtdrive queue remove JOB_ID` |
-| Preview file deletion | `uv run mtdrive delete FILE_ID --dry-run` |
-| Preview channel deletion | `uv run mtdrive channel delete CHANNEL_ID --dry-run` |
+| Show signed-in accounts | `mtdrive status` |
+| Create a separate channel | `mtdrive channel create "Photos"` |
+| Change the default channel | `mtdrive channel set-default CHANNEL_ID` |
+| List files alphabetically | `mtdrive ls --sort name` (A–Z) or `--sort name-desc` (Z–A) |
+| List a channel's files | `mtdrive ls --channel CHANNEL_ID` |
+| Upload to that channel | `mtdrive upload ./photo.jpg --channel CHANNEL_ID` |
+| Queue an upload | `mtdrive uploadqueue add ./archive.zip` |
+| Queue a download | `mtdrive downloadqueue add FILE_ID --output ./copy.zip` |
+| Inspect pending jobs | `mtdrive queue list` |
+| Run pending jobs in order | `mtdrive queue start` |
+| Remove a pending job | `mtdrive queue remove JOB_ID` |
+| Preview file deletion | `mtdrive delete FILE_ID --dry-run` |
+| Preview channel deletion | `mtdrive channel delete CHANNEL_ID --dry-run` |
 
 Changing the default affects future operations. Already queued uploads retain
 their original destinations. Both deletion previews use only the local index.
@@ -192,24 +216,24 @@ membership. See [Shared Drives](docs/shared.md) for limits and refresh behavior.
 
 | Goal | Command | Effect |
 | --- | --- | --- |
-| Save a historical copy | `uv run mtdrive backup` | Posts a new per-account SQLite snapshot. |
-| Include all local account profiles | `uv run mtdrive backup --include-global` | Also posts `global.db` to the active account's channel. |
-| Recover a specific snapshot | `uv run mtdrive restore --message-id MESSAGE_ID` | Imports the selected index. An existing index requires `--replace` and gets a local safety copy. |
-| Compare device and shared indexes | `uv run mtdrive sync status` | Reports pending changes and conflicts. |
-| Merge both directions | `uv run mtdrive sync` | Combines independent changes and stops on conflicts. |
-| Publish or fetch changes | `uv run mtdrive sync push` or `uv run mtdrive sync pull` | Transfers metadata in the chosen direction. |
+| Save a historical copy | `mtdrive backup` | Posts a new per-account SQLite snapshot. |
+| Include all local account profiles | `mtdrive backup --include-global` | Also posts `global.db` to the active account's channel. |
+| Recover a specific snapshot | `mtdrive restore --message-id MESSAGE_ID` | Imports the selected index. An existing index requires `--replace` and gets a local safety copy. |
+| Compare device and shared indexes | `mtdrive sync status` | Reports pending changes and conflicts. |
+| Merge both directions | `mtdrive sync` | Combines independent changes and stops on conflicts. |
+| Publish or fetch changes | `mtdrive sync push` or `mtdrive sync pull` | Transfers metadata in the chosen direction. |
 
-To start using multiple devices, run `uv run mtdrive sync` on the original
+To start using multiple devices, run `mtdrive sync` on the original
 device. Sign in to the same account on the other device and run
-`uv run mtdrive sync pull`. Check `sync status` on both devices.
+`mtdrive sync pull`. Check `sync status` on both devices.
 
 Automatic sync defaults to off. Enable it on each device with
-`uv run mtdrive sync auto on`. It runs after successful uploads, file
+`mtdrive sync auto on`. It runs after successful uploads, file
 deletions, channel creation or deletion, and default channel changes.
 In interactive mode, **Settings → Auto sync** also enables a two-way merge
 on startup, when switching to that account and every five minutes while
 open. The header shows progress, the last successful merge time or a
-conflict or error. Use `uv run mtdrive sync auto off` to disable it.
+conflict or error. Use `mtdrive sync auto off` to disable it.
 
 The transfer queue, account registry and login sessions stay local during
 sync. Restore preserves the current device's queue. See the

@@ -39,7 +39,7 @@ class SharedDrives(unittest.IsolatedAsyncioTestCase):
         for module in (shared, storage):
             connection = self.enterContext(patch.object(module, "connect_account"))
             connection.return_value.__aenter__.return_value = self.client
-        self.enterContext(patch.object(storage, "fast_download", self.receive))
+        self.enterContext(patch.object(storage, "download_document", self.receive))
 
     def add(self, key, name, channel=22):
         db.record_file(
@@ -84,10 +84,11 @@ class SharedDrives(unittest.IsolatedAsyncioTestCase):
     async def get_messages(self, channel, *, ids):
         self.assertEqual(channel.access_hash, 54321)
         self.downloads.append(ids)
-        return SimpleNamespace(document=SimpleNamespace(size=3), data={1: b"abc", 2: b"def"}[ids])
+        return SimpleNamespace(document=SimpleNamespace(size=3, data={1: b"abc", 2: b"def"}[ids]))
 
-    async def receive(self, client, message, *, download_folder, name, **kw):
-        (Path(download_folder) / name).write_bytes(message.data)
+    async def receive(self, client, document, writer, *, start, **kw):
+        writer.seek(start)
+        writer.write(document.data)
 
     async def connect(self):
         await shared.publish(22)
@@ -178,10 +179,10 @@ class SharedDrives(unittest.IsolatedAsyncioTestCase):
         await self.connect()
         output = self.root / "copy"
 
-        async def corrupt(client, message, *, download_folder, name, **kwargs):
-            (Path(download_folder) / name).write_bytes(b"bad")
+        async def corrupt(client, document, writer, **kwargs):
+            writer.write(b"bad")
 
-        with patch.object(storage, "fast_download", corrupt), self.assertRaisesRegex(RuntimeError, "verification"):
+        with patch.object(storage, "download_document", corrupt), self.assertRaisesRegex(RuntimeError, "verification"):
             await shared.download(22, "movie", output=output, workers=1)
         self.assertFalse(output.exists())
 

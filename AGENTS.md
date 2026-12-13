@@ -38,6 +38,7 @@ interface into the core. All paths below are relative to `src/mtdrive/`.
 | `core/account.py`, `core/telegram_client.py` | Manage account selection, profiles, session staging, identity checks, and connection lifetime. |
 | `core/channel.py` | Resolve the active account and storage channel, initialize defaults, and manage channels. |
 | `core/storage.py` | List, stage, transfer, verify, assemble, and delete files. |
+| `core/download_transport.py` | Schedule independent chunk reads and write them at their verified offsets in a staging file. |
 | `core/upload_transport.py` | Send upload chunks over TechLabTools connections and honor Telegram rate limits. |
 | `core/shared.py`, `core/shared_db.py` | Validate per-channel shared indexes, verify Telegram access and isolate read-only subscriptions. |
 | `core/backup.py` | Discover or create the private backup channel and send SQLite snapshots directly. |
@@ -74,6 +75,8 @@ the parser, handler, and renderer as needed. Keep these boundaries intact.
   `accounts/<account-id>/` contains its own `MTDrive.session`, `metadata.db`,
   and queue lock database. Keep channel, file, and job lookups account-scoped.
   Provide a migration path for existing databases when changing schemas.
+- Guided setup uses `setup.sh` or `setup.ps1` and the shared `mtdrive configure`
+  command. Keep the device-local credential file outside backup and sync.
 - Keep terminal palettes and local theme persistence in `tui/themes.py`.
   The plain-text `theme` file under the data directory is shared across local
   accounts and excluded from backup and sync. Test preview, cancel and restart.

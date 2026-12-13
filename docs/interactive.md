@@ -6,16 +6,14 @@ terminal, including over SSH. Paths refer to the machine running MTDrive.
 
 ## Start
 
-From the project root, [configure Telegram](../README.md#configure-telegram)
-and run either command.
+After [installing MTDrive](../README.md#installation) and configuring Telegram,
+open a terminal and run
 
 ```sh
-uv run --extra tui mtdrive interactive
-uv run --extra tui mtdrive -i
+mtdrive -i
 ```
 
-With the extra installed in your active environment you can use
-`mtdrive -i`. Standard commands continue to work without Textual. A terminal
+From a development checkout, use `uv run --extra tui mtdrive -i`. Standard commands continue to work without Textual. A terminal
 with at least 80 columns and 24 rows is comfortable. Smaller terminals use
 a compact sidebar and show fewer footer shortcuts. All key bindings still
 work. Use Tab or Ctrl+P to reach actions that do not fit. With the table

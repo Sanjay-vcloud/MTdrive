@@ -5,6 +5,7 @@ from . import __version__
 from .commands import account, channel
 from .commands import queue as queue_commands
 from .commands.backup import backup_command
+from .commands.configure import configure_command
 from .commands.delete import delete_command
 from .commands.download import download_command
 from .commands.init import init_command
@@ -84,6 +85,10 @@ def create_parser() -> argparse.ArgumentParser:
             command.add_argument("file_id")
             command.add_argument("--output", type=Path)
             command.add_argument("--workers", type=positive_int, default=DEFAULT_WORKERS)
+
+    commands.add_parser(
+        "configure", help="Set up Telegram API credentials on this device"
+    ).set_defaults(handler=configure_command)
 
     # init command
     init = commands.add_parser("init", help="Set up the default storage channel")

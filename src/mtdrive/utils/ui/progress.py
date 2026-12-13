@@ -22,7 +22,7 @@ _LABELS = {
     TransferPhase.SAVE: "Saving file details",
     TransferPhase.CLEANUP: "Cleaning up uploaded parts",
     TransferPhase.DOWNLOAD: "Downloading",
-    TransferPhase.VERIFY: "Verifying and assembling",
+    TransferPhase.VERIFY: "Verifying download",
 }
 
 

@@ -11,7 +11,6 @@ from sqlite3 import Row
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from techlabtools import fast_download
 from telethon import errors, types
 
 from . import db_manager
@@ -21,6 +20,7 @@ from .channel import (
     require_active_account,
     resolve_storage_channel,
 )
+from .download_transport import download_document
 from .sync import after_change
 from .telegram_client import connect_account
 from .upload_transport import fast_upload
@@ -268,39 +268,28 @@ async def upload(
     return file_id
 
 
-async def _assemble_download(
-    directory: Path, parts: list[Row], destination: Path
-) -> tuple[int, str]:
-    """Join downloaded parts after checking their stored sizes and hashes.
-
-    Args:
-        directory: Temporary directory containing numbered part files.
-        parts: Ordered database rows with part indexes, sizes, and optional hashes.
-        destination: Temporary output path for the assembled file.
-
-    Returns:
-        Assembled byte count and SHA-256 hash.
-    """
+async def _verify_download(path: Path, file: Row, parts: list[Row]) -> None:
+    """Verify the staged bytes in logical order before publishing the file."""
     whole = hashlib.sha256()
-    total = 0
-    with destination.open("wb") as writer:
+    with path.open("rb") as reader:
         for part in parts:
-            index = part["part_index"]
-            part_hash = hashlib.sha256()
-            size = 0
-            with (directory / str(index)).open("rb") as reader:
-                while block := reader.read(BUFFER_SIZE):
-                    writer.write(block)
+            remaining = part["size_bytes"]
+            digest = whole if len(parts) == 1 else hashlib.sha256()
+            while remaining > 0:
+                block = reader.read(min(remaining, BUFFER_SIZE))
+                if not block:
+                    raise RuntimeError("Downloaded file failed size verification.")
+                remaining -= len(block)
+                digest.update(block)
+                if digest is not whole:
                     whole.update(block)
-                    part_hash.update(block)
-                    size += len(block)
-                    await asyncio.sleep(0)
-            if size != part["size_bytes"] or (
-                part["sha256"] is not None and part_hash.hexdigest() != part["sha256"]
-            ):
-                raise RuntimeError(f"Downloaded part {index + 1} failed verification.")
-            total += size
-    return total, whole.hexdigest()
+                await asyncio.sleep(0)
+            if part["sha256"] is not None and digest.hexdigest() != part["sha256"]:
+                raise RuntimeError(f"Downloaded part {part['part_index'] + 1} failed verification.")
+        if reader.tell() != file["size_bytes"] or reader.read(1) or (
+            file["sha256"] is not None and whole.hexdigest() != file["sha256"]
+        ):
+            raise RuntimeError(f"Downloaded file {file['file_id']} failed verification.")
 
 
 def resolve_download_destination(filename: str, output: Path | None) -> Path:
@@ -380,7 +369,6 @@ async def download(
 
 async def _receive(client, target, file, parts, output, workers, progress) -> Path:
     """Verify documents before publishing either personal or shared downloads."""
-    file_id = file["file_id"]
     with TemporaryDirectory(prefix=".mtdrive-download-", dir=output.parent) as temp:
         directory = Path(temp)
 
@@ -388,40 +376,28 @@ async def _receive(client, target, file, parts, output, workers, progress) -> Pa
         completed = 0
         if progress:
             progress(TransferPhase.DOWNLOAD, completed, total)
-        for part in parts:
-            message_id = part["message_id"]
-            message = await client.get_messages(target, ids=message_id)
-            if message is None or message.document is None:
-                raise RuntimeError(f"Telegram document {message_id} is missing.")
-            if isinstance(getattr(message.document, "size", None), int) and message.document.size != part["size_bytes"]:
-                raise RuntimeError(f"Telegram document {message_id} has an unexpected size.")
-            await fast_download(
-                client,
-                message,
-                download_folder=str(directory),
-                name=str(part["part_index"]),
-                connection_count=workers,
-                progress_bar_function=(
-                    (
-                        lambda done, _: progress(
-                            TransferPhase.DOWNLOAD, completed + done, total
-                        )
-                    )
-                    if progress
-                    else None
-                ),
-            )
-            completed += part["size_bytes"]
-            if progress:
-                progress(TransferPhase.DOWNLOAD, completed, total)
+        assembled = directory / "assembled"
+        with assembled.open("wb") as writer:
+            for part in parts:
+                message_id = part["message_id"]
+                message = await client.get_messages(target, ids=message_id)
+                if message is None or message.document is None:
+                    raise RuntimeError(f"Telegram document {message_id} is missing.")
+                if isinstance(getattr(message.document, "size", None), int) and message.document.size != part["size_bytes"]:
+                    raise RuntimeError(f"Telegram document {message_id} has an unexpected size.")
+                await download_document(
+                    client, message.document, writer, start=completed, workers=workers,
+                    progress=(
+                        (lambda done: progress(TransferPhase.DOWNLOAD, completed + done, total))
+                        if progress else None
+                    ),
+                )
+                completed += part["size_bytes"]
+                if progress:
+                    progress(TransferPhase.DOWNLOAD, completed, total)
         if progress:
             progress(TransferPhase.VERIFY, 0, None)
-        assembled = directory / "assembled"
-        size, checksum = await _assemble_download(directory, parts, assembled)
-        if size != file["size_bytes"] or (
-            file["sha256"] is not None and checksum != file["sha256"]
-        ):
-            raise RuntimeError(f"Downloaded file {file_id} failed verification.")
+        await _verify_download(assembled, file, parts)
         os.link(assembled, output)
 
     return output

@@ -1,5 +1,6 @@
 import asyncio
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,13 @@ class Services(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for module in (account, db_manager, telegram_client):
             self.enterContext(patch.object(module, "DATA_DIR", self.root))
+
+    def test_device_credentials_and_environment_override(self):
+        (self.root / ".env").write_text("TELEGRAM_API_ID=42\nTELEGRAM_API_HASH=test\n")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(telegram_client._get_credentials(), (42, "test"))
+        with patch.dict(os.environ, {"TELEGRAM_API_ID": "9"}, clear=True):
+            self.assertEqual(telegram_client._get_credentials(), (9, "test"))
 
     def test_import_without_presentation(self):
         subprocess.run(
@@ -197,10 +205,10 @@ from mtdrive.core import account, backup, channel, shared, storage, transfer_que
         connection = self.enterContext(patch.object(storage, "connect_account"))
         connection.return_value.__aenter__.return_value = client
 
-        async def download(*args, download_folder, name, **kwargs):
-            (Path(download_folder) / name).write_bytes(b"abc")
+        async def download(client, document, writer, **kwargs):
+            writer.write(b"abc")
 
-        with patch.object(storage, "fast_download", download):
+        with patch.object(storage, "download_document", download):
             results = queue.run_pending(1, kind="download")
             self.assertEqual([r async for _, r in results], [str(output)])
         self.assertEqual(output.read_bytes(), b"abc")
