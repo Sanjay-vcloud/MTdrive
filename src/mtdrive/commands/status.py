@@ -1,6 +1,6 @@
 from argparse import Namespace
 
-from ..core.db_manager import get_account_status
+from ..core.account import get_account_status
 from ..utils.ui import status_panel
 
 

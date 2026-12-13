@@ -237,6 +237,17 @@ def initialize_database(account_id: int) -> None:
         conn.executescript("""
             BEGIN IMMEDIATE;
 
+            CREATE TABLE IF NOT EXISTS sync_deleted (
+                key TEXT PRIMARY KEY NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                channel_id INTEGER NOT NULL,
+                revision INTEGER NOT NULL,
+                baseline TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS channels (
                 channel_id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -394,7 +405,15 @@ def delete_channel(account_id: int, channel_id: int) -> None:
         None.
     """
     with get_connection(account_id) as conn:
-        conn.execute("DELETE FROM channels WHERE channel_id = ?", (channel_id,))
+        conn.execute(
+            "INSERT OR IGNORE INTO sync_deleted SELECT 'f:' || file_id "
+            "FROM files WHERE channel_id = ?", (channel_id,)
+        )
+        deleted = conn.execute("DELETE FROM channels WHERE channel_id = ?", (channel_id,))
+        if deleted.rowcount:
+            conn.execute(
+                "INSERT OR IGNORE INTO sync_deleted VALUES (?)", (f"c:{channel_id}",)
+            )
 
 
 def record_file(
@@ -501,10 +520,12 @@ def delete_file(account_id: int, channel_id: int, file_id: str) -> None:
         None. SQLite cascades the deletion to the associated part rows.
     """
     with get_connection(account_id) as conn:
-        conn.execute(
+        deleted = conn.execute(
             "DELETE FROM files WHERE file_id = ? AND channel_id = ?",
             (file_id, channel_id),
         )
+        if deleted.rowcount:
+            conn.execute("INSERT OR IGNORE INTO sync_deleted VALUES (?)", (f"f:{file_id}",))
 
 
 def get_file(
@@ -636,3 +657,27 @@ def remove_transfer(account_id: int, item_id: int, *, kind: str | None = None) -
             (item_id, kind, kind),
         )
         return cursor.rowcount == 1
+
+
+def snapshot_databases(
+    account_id: int, directory: Path, *, include_global: bool = False
+) -> list[Path]:
+    """Take consistent SQLite snapshots in a fresh, private staging directory."""
+    sources = [account_directory(account_id) / "metadata.db"]
+    if include_global:
+        sources.append(DATA_DIR / "global.db")
+
+    snapshots = []
+    for path in sources:
+        target = directory / path.name
+        target.touch(mode=0o600, exist_ok=False)
+        # Read-only prevents quietly creating an empty DB if the source is missing.
+        with (
+            closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as source,
+            closing(sqlite3.connect(target)) as snapshot,
+        ):
+            source.backup(snapshot, pages=256)
+            if snapshot.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise RuntimeError(f"Backup integrity check failed for {path.name}.")
+        snapshots.append(target)
+    return snapshots

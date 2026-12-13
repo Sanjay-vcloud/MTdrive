@@ -1,13 +1,14 @@
-from sqlite3 import Row
-
 from rich.filesize import decimal
 from rich.table import Table
 from rich.text import Text
 
+from ...core.channel import Channel
+from ...core.storage import FileSummary
+from ...core.transfer_queue import TransferJob
 from .console import console
 
 
-def channels_table(channels: list[Row]) -> None:
+def channels_table(channels: list[Channel]) -> None:
     """Display the account's registered storage channels.
 
     Args:
@@ -28,14 +29,14 @@ def channels_table(channels: list[Row]) -> None:
     table.add_column("Default")
     for channel in channels:
         table.add_row(
-            Text(channel["name"]),
-            str(channel["channel_id"]),
-            "Yes" if channel["is_default"] else "",
+            Text(channel.name),
+            str(channel.channel_id),
+            "Yes" if channel.is_default else "",
         )
     console.print(table)
 
 
-def files_table(channel_name: str, channel_id: int, files: list[Row]) -> None:
+def files_table(channel_name: str, channel_id: int, files: list[FileSummary]) -> None:
     """Display saved file summaries for a channel.
 
     Args:
@@ -59,15 +60,15 @@ def files_table(channel_name: str, channel_id: int, files: list[Row]) -> None:
     table.add_column("Parts", justify="right")
     for file in files:
         table.add_row(
-            Text(file["filename"]),
-            Text(file["file_id"]),
-            decimal(file["size_bytes"]),
-            str(file["total_parts"]),
+            Text(file.filename),
+            Text(file.file_id),
+            decimal(file.size_bytes),
+            str(file.total_parts),
         )
     console.print(table)
 
 
-def queue_table(jobs: list[Row]) -> None:
+def queue_table(jobs: list[TransferJob]) -> None:
     """Display pending transfers in queue order.
 
     Args:
@@ -86,9 +87,9 @@ def queue_table(jobs: list[Row]) -> None:
     table.add_column("Source → Destination", overflow="fold")
     table.add_column("Workers", justify="right")
     for job in jobs:
-        if job["kind"] == "upload":
-            route = f"{job['path']} → Channel {job['channel_id']}"
+        if job.kind == "upload":
+            route = f"{job.path} → Channel {job.channel_id}"
         else:
-            route = f"{job['file_id']} → {job['path']}"
-        table.add_row(str(job["id"]), job["kind"], Text(route), str(job["workers"]))
+            route = f"{job.file_id} → {job.path}"
+        table.add_row(str(job.id), job.kind, Text(route), str(job.workers))
     console.print(table)

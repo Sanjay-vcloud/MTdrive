@@ -1,14 +1,39 @@
 """Persist and run each account's transfer jobs in insertion order."""
 
 import sqlite3
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from . import db_manager, storage
 from .account import account_directory
 from .channel import resolve_storage_channel
+
+
+@dataclass(frozen=True)
+class TransferJob:
+    id: int
+    kind: str
+    path: str
+    workers: int
+    file_id: str
+    channel_id: int | None
+    caption: str | None
+
+
+def list_pending(account_id: int, *, kind: str | None = None) -> list[TransferJob]:
+    """Return a snapshot of pending transfers in insertion order."""
+    rows = db_manager.list_transfers(account_id, kind=kind)
+    return [TransferJob(**row) for row in rows]
+
+
+def remove_item(account_id: int, item_id: int, *, kind: str | None = None) -> None:
+    """Remove a matching job unless the queue is busy."""
+    with queue_lock(account_id):
+        if not db_manager.remove_transfer(account_id, item_id, kind=kind):
+            raise ValueError(f"Queue item #{item_id} was not found.")
 
 
 @contextmanager
@@ -57,8 +82,7 @@ def add_upload(
         ID of the new queue item.
     """
     source = source.expanduser().absolute()
-    if not source.is_file():
-        raise ValueError(f"File does not exist or is not a regular file: {source}")
+    storage.validate_upload_source(source)
     channel = resolve_storage_channel(account_id, channel_id)
     return db_manager.enqueue_transfer(
         account_id,
@@ -99,29 +123,29 @@ def add_download(
 
 
 async def run_item(
-    account_id: int, job: sqlite3.Row, *, progress: storage.TransferProgress
+    account_id: int, job: TransferJob, *, progress: storage.TransferProgress | None = None
 ) -> str:
     """Run one queued transfer using its stored options.
 
     Args:
         account_id: Owner of the queue and Telegram session.
-        job: Database row for the pending transfer.
+        job: Pending transfer.
         progress: Callback for byte counts and transfer phases.
 
     Returns:
         Uploaded file ID or downloaded file path.
     """
-    path = Path(job["path"])
-    file_id = job["file_id"]
-    if job["kind"] == "upload":
+    path = Path(job.path)
+    file_id = job.file_id
+    if job.kind == "upload":
         # A previous run may have committed the upload before removing this job.
         if db_manager.get_file(account_id, file_id) is not None:
             return file_id
         return await storage.upload(
             path,
-            channel_id=job["channel_id"],
-            caption=job["caption"],
-            workers=job["workers"],
+            channel_id=job.channel_id,
+            caption=job.caption,
+            workers=job.workers,
             account_id=account_id,
             file_id=file_id,
             progress=progress,
@@ -131,8 +155,34 @@ async def run_item(
         await storage.download(
             file_id,
             output=path,
-            workers=job["workers"],
+            workers=job.workers,
             account_id=account_id,
             progress=progress,
         )
     )
+
+
+JobProgress = Callable[[TransferJob], AbstractContextManager[storage.TransferProgress]]
+
+
+async def run_pending(
+    account_id: int, *, kind: str | None = None, progress: JobProgress | None = None
+) -> AsyncIterator[tuple[TransferJob, str]]:
+    """Yield committed results in order. Close the iterator if stopping early."""
+    with queue_lock(account_id):
+        for job in list_pending(account_id, kind=kind):
+            try:
+                result = None
+                reporter = progress(job) if progress else nullcontext()
+                with reporter as report:
+                    result = await run_item(account_id, job, progress=report)
+                # A reporter may suppress an exception. Never drop an unfinished job.
+                if result is None:
+                    raise RuntimeError("Transfer did not finish.")
+            except Exception as error:
+                raise RuntimeError(
+                    f"Queue item #{job.id} remains pending: {error}"
+                ) from error
+
+            db_manager.remove_transfer(account_id, job.id, kind=kind)
+            yield job, result

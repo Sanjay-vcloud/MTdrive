@@ -3,6 +3,8 @@ import hashlib
 import logging
 import os
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from sqlite3 import Row
 from tempfile import TemporaryDirectory
@@ -12,7 +14,13 @@ from techlabtools import fast_download, fast_upload
 from telethon import errors, types
 
 from . import db_manager
-from .channel import require_active_account, resolve_storage_channel
+from .channel import (
+    Channel,
+    channel_summary,
+    require_active_account,
+    resolve_storage_channel,
+)
+from .sync import after_change
 from .telegram_client import connect_account
 
 DEFAULT_WORKERS = 4
@@ -20,7 +28,45 @@ CHUNK_SIZE = 2_000_000_000  # 2 GB per Telegram document
 BUFFER_SIZE = 1024 * 1024
 
 logger = logging.getLogger(__name__)
-TransferProgress = Callable[[str, int, int | None], None]
+
+
+class TransferPhase(StrEnum):
+    PREPARE = "prepare"
+    UPLOAD = "upload"
+    SAVE = "save"
+    CLEANUP = "cleanup"
+    DOWNLOAD = "download"
+    VERIFY = "verify"
+
+
+TransferProgress = Callable[[TransferPhase, int, int | None], None]
+
+
+@dataclass(frozen=True)
+class FileSummary:
+    file_id: str
+    filename: str
+    size_bytes: int
+    total_parts: int
+    created_at: str
+
+
+def list_files(
+    channel_id: int | None = None, limit: int | None = None
+) -> tuple[Channel, list[FileSummary]]:
+    """Return the selected channel and its files, newest first."""
+    account_id = require_active_account()
+    channel = channel_summary(resolve_storage_channel(account_id, channel_id))
+    rows = db_manager.list_files(account_id, channel.channel_id, limit)
+    return channel, [FileSummary(**row) for row in rows]
+
+
+def validate_upload_source(source: Path) -> None:
+    """Reject unusable inputs before staging or saving a pending job."""
+    if not source.is_file():
+        raise ValueError(f"File does not exist or is not a regular file: {source}")
+    if source.stat().st_size == 0:
+        raise ValueError("Telegram cannot upload an empty file.")
 
 
 async def _stage_upload(
@@ -54,7 +100,7 @@ async def _stage_upload(
                     block = reader.read(min(BUFFER_SIZE, CHUNK_SIZE - size))
             parts.append((size, part.hexdigest()))
             if block:
-                block = reader.read(BUFFER_SIZE)
+                block = reader.read(min(BUFFER_SIZE, CHUNK_SIZE))
 
     if not parts:
         raise ValueError("Telegram cannot upload an empty file.")
@@ -83,12 +129,12 @@ async def upload(
         file_id: Reserved file ID for a queued upload, otherwise generated.
 
     Returns:
-        File ID to use with the download command.
+        File ID for subsequent downloads.
     """
     if workers < 1:
         raise ValueError("Workers must be a positive integer.")
-    if not file_path.is_file():
-        raise ValueError(f"File does not exist or is not a regular file: {file_path}")
+    file_path = file_path.expanduser()
+    validate_upload_source(file_path)
 
     if account_id is None:
         account_id = require_active_account()
@@ -101,15 +147,15 @@ async def upload(
     with TemporaryDirectory(prefix="mtdrive-upload-") as temp:
         directory = Path(temp)
         if progress:
-            progress("Preparing file", 0, None)
+            progress(TransferPhase.PREPARE, 0, None)
         parts, file_hash = await _stage_upload(file_path, directory)
         total = sum(size for size, _ in parts)
         completed = 0
         if progress:
-            progress("Uploading", completed, total)
+            progress(TransferPhase.UPLOAD, completed, total)
         messages: list[int] = []
 
-        async with connect_account(account_id=account_id, interactive=False) as client:
+        async with connect_account(account_id=account_id) as client:
             try:
                 for index, (part_size, _) in enumerate(parts):
                     name = (
@@ -125,7 +171,7 @@ async def upload(
                         progress_bar_function=(
                             (
                                 lambda done, _: progress(
-                                    "Uploading", completed + done, total
+                                    TransferPhase.UPLOAD, completed + done, total
                                 )
                             )
                             if progress
@@ -142,9 +188,9 @@ async def upload(
                     messages.append(message.id)
                     completed += part_size
                     if progress:
-                        progress("Uploading", completed, total)
+                        progress(TransferPhase.UPLOAD, completed, total)
                 if progress:
-                    progress("Saving file details", 0, None)
+                    progress(TransferPhase.SAVE, 0, None)
                 db_manager.record_file(
                     account_id,
                     file_id=file_id,
@@ -162,7 +208,7 @@ async def upload(
                 if messages:
                     try:
                         if progress:
-                            progress("Cleaning up uploaded parts", 0, None)
+                            progress(TransferPhase.CLEANUP, 0, None)
                         await asyncio.wait_for(
                             client.delete_messages(target, messages), timeout=5
                         )
@@ -171,6 +217,7 @@ async def upload(
                             "Could not clean up uploaded parts for %s.", file_id
                         )
                 raise
+            await after_change(account_id, client)
 
     return file_id
 
@@ -224,10 +271,11 @@ def resolve_download_destination(filename: str, output: Path | None) -> Path:
         filename = Path(filename).name
         if filename in {"", ".", ".."}:
             raise ValueError(
-                "Invalid stored filename. Use --output to specify a file path."
+                "Invalid stored filename. Specify a destination file path."
             )
         output = Path(filename)
-    output = output.expanduser()
+    else:
+        output = output.expanduser()
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"Destination already exists: {output}")
     if not output.parent.is_dir():
@@ -246,7 +294,7 @@ async def download(
     """Download one file, verify its parts, and reassemble it in order.
 
     Args:
-        file_id: ID printed by the upload command.
+        file_id: ID returned by upload.
         output: Destination file path, or None to use the original filename.
         workers: Maximum TechLabTools connections per document.
         progress: Optional callback for transfer progress.
@@ -286,8 +334,8 @@ async def download(
         total = file["size_bytes"]
         completed = 0
         if progress:
-            progress("Downloading", completed, total)
-        async with connect_account(account_id=account_id, interactive=False) as client:
+            progress(TransferPhase.DOWNLOAD, completed, total)
+        async with connect_account(account_id=account_id) as client:
             for part in parts:
                 message_id = part["message_id"]
                 message = await client.get_messages(target, ids=message_id)
@@ -302,7 +350,7 @@ async def download(
                     progress_bar_function=(
                         (
                             lambda done, _: progress(
-                                "Downloading", completed + done, total
+                                TransferPhase.DOWNLOAD, completed + done, total
                             )
                         )
                         if progress
@@ -311,10 +359,10 @@ async def download(
                 )
                 completed += part["size_bytes"]
                 if progress:
-                    progress("Downloading", completed, total)
+                    progress(TransferPhase.DOWNLOAD, completed, total)
 
         if progress:
-            progress("Verifying and assembling", 0, None)
+            progress(TransferPhase.VERIFY, 0, None)
         assembled = directory / "assembled"
         size, checksum = await _assemble_download(directory, parts, assembled)
         if size != file["size_bytes"] or (
@@ -326,13 +374,50 @@ async def download(
     return output
 
 
+@dataclass(frozen=True)
+class DeletionTarget:
+    file_id: str
+    filename: str
+    message_ids: tuple[int, ...]
+
+
+def _deletion_targets(
+    account_id: int, selected_id: int, file_ids: list[str]
+) -> list[DeletionTarget]:
+    """Validate the entire selection before any Telegram deletion."""
+    targets = []
+    for file_id in dict.fromkeys(file_ids):
+        stored = db_manager.get_file(account_id, file_id)
+        if stored is None or stored[0]["channel_id"] != selected_id:
+            raise ValueError(f"File {file_id} was not found in channel {selected_id}.")
+        file, parts = stored
+        if (
+            not parts or len(parts) != file["total_parts"]
+            or any(part["part_index"] != i for i, part in enumerate(parts))
+        ):
+            raise RuntimeError(f"File {file_id} has incomplete part metadata.")
+        targets.append(DeletionTarget(
+            file_id, file["filename"], tuple(part["message_id"] for part in parts)
+        ))
+    return targets
+
+
+def preview_deletion(
+    file_ids: list[str], *, channel_id: int | None = None
+) -> tuple[Channel, list[DeletionTarget]]:
+    """Inspect a file deletion using only local metadata."""
+    account_id = require_active_account()
+    channel = channel_summary(resolve_storage_channel(account_id, channel_id))
+    return channel, _deletion_targets(account_id, channel.channel_id, file_ids)
+
+
 async def delete_files(
     file_ids: list[str], *, channel_id: int | None
 ) -> AsyncIterator[str]:
     """Delete each requested file's Telegram documents and local metadata.
 
     Args:
-        file_ids: IDs shown by the ls command. Repeated IDs are handled once.
+        file_ids: Stored file IDs. Repeated IDs are handled once.
         channel_id: Saved channel ID, or None to use the account's default.
 
     Yields:
@@ -341,29 +426,20 @@ async def delete_files(
     account_id = require_active_account()
     channel = resolve_storage_channel(account_id, channel_id)
     selected_id = channel["channel_id"]
-    targets: dict[str, list[int]] = {}
-
-    # Validate the whole selection before deleting the first document.
-    for file_id in dict.fromkeys(file_ids):
-        stored = db_manager.get_file(account_id, file_id)
-        if stored is None or stored[0]["channel_id"] != selected_id:
-            raise ValueError(f"File {file_id} was not found in channel {selected_id}.")
-        file, parts = stored
-        if not parts or len(parts) != file["total_parts"]:
-            raise RuntimeError(f"File {file_id} has incomplete part metadata.")
-        targets[file_id] = [part["message_id"] for part in parts]
-
+    targets = _deletion_targets(account_id, selected_id, file_ids)
     if not targets:
         return
 
     target = types.InputPeerChannel(selected_id, channel["access_hash"])
-    async with connect_account(account_id=account_id, interactive=False) as client:
-        for file_id, message_ids in targets.items():
+    async with connect_account(account_id=account_id) as client:
+        for item in targets:
+            file_id = item.file_id
             try:
-                await client.delete_messages(target, message_ids)
+                await client.delete_messages(target, list(item.message_ids))
             except errors.RPCError as error:
                 raise RuntimeError(
                     f"Telegram could not delete file {file_id}: {error}"
                 ) from error
             db_manager.delete_file(account_id, selected_id, file_id)
+            await after_change(account_id, client)
             yield file_id

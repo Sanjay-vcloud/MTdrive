@@ -1,7 +1,7 @@
 import logging
 import os
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,6 +11,8 @@ from telethon.types import User
 
 from .account import DATA_DIR, _session_path
 from .db_manager import get_active_account, register_account
+
+Login = Callable[[TelegramClient], Awaitable[object]]
 
 logger = logging.getLogger(__name__)
 
@@ -38,14 +40,14 @@ def _get_credentials() -> tuple[int, str]:
 @asynccontextmanager
 async def connect_account(
     *,
-    interactive: bool = True,
+    login: Login | None = None,
     account_id: int | None = None,
     addacc: bool = False,
 ) -> AsyncIterator[TelegramClient]:
-    """Connect to a saved account or stage an interactive sign-in.
+    """Connect to a saved account or stage a caller-provided sign-in.
 
     Args:
-        interactive: Allow a Telegram login prompt when there is no authorized session.
+        login: Authenticate a connected client when no authorized session exists.
         account_id: Explicit account ID, or None to use the active account.
         addacc: Start a new login independently of the active account.
 
@@ -62,7 +64,7 @@ async def connect_account(
         else (account_id if account_id is not None else get_active_account())
     )
     saved_path = _session_path(expected) if expected is not None else None
-    if not interactive and (saved_path is None or not saved_path.is_file()):
+    if login is None and (saved_path is None or not saved_path.is_file()):
         raise RuntimeError("No saved Telegram session is available.")
 
     DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -75,7 +77,7 @@ async def connect_account(
                 client = TelegramClient(str(saved_path), api_id, api_hash)
                 await client.connect()
                 if not await client.is_user_authorized():
-                    if not interactive:
+                    if login is None:
                         raise RuntimeError("The saved Telegram session requires login.")
                     await client.disconnect()
                     client = None
@@ -83,10 +85,11 @@ async def connect_account(
 
             new_login = client is None
             if client is None:
-                if not interactive:
+                if login is None:
                     raise RuntimeError("No saved Telegram session is available.")
                 client = TelegramClient(str(staged_path), api_id, api_hash)
-                await client.start()
+                await client.connect()
+                await login(client)
                 user = await _get_user(client, expected)
                 target = _session_path(user.id)
                 target.parent.mkdir(parents=True, exist_ok=True)

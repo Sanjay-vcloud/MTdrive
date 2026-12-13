@@ -1,12 +1,28 @@
+from dataclasses import dataclass
 from sqlite3 import Row
 
-from telethon import errors, functions, types
+from telethon import TelegramClient, errors, functions, types
 
-from ..utils.ui import channels_table, console, init_panel
 from . import db_manager
 from .telegram_client import connect_account
 
 DEFAULT_CHANNEL_NAME = "mtdrive"
+BACKUP_CHANNEL = "backup_mtdrive"
+
+
+@dataclass(frozen=True)
+class Channel:
+    name: str
+    channel_id: int
+    is_default: bool
+
+
+class NoActiveAccount(RuntimeError):
+    pass
+
+
+class NoDefaultChannel(ValueError):
+    pass
 
 
 def require_active_account() -> int:
@@ -17,9 +33,7 @@ def require_active_account() -> int:
     """
     account_id = db_manager.get_active_account()
     if account_id is None:
-        raise RuntimeError(
-            "No active account. Run 'mtdrive account add' or 'mtdrive account switch'."
-        )
+        raise NoActiveAccount("No active account.")
     return account_id
 
 
@@ -36,9 +50,7 @@ def resolve_storage_channel(account_id: int, channel_id: int | None) -> Row:
     if channel_id is None:
         channel = db_manager.get_default_channel(account_id)
         if channel is None:
-            raise ValueError(
-                "No default channel. Run 'mtdrive init' or pass --channel."
-            )
+            raise NoDefaultChannel("No default channel.")
     else:
         channel = db_manager.get_channel(account_id, channel_id)
         if channel is None:
@@ -48,13 +60,45 @@ def resolve_storage_channel(account_id: int, channel_id: int | None) -> Row:
     return channel
 
 
-def list_channels() -> None:
-    """Display the active account's saved channels.
+def channel_summary(row: Row) -> Channel:
+    """Convert a channel row to a Channel dataclass."""
+    return Channel(row["name"], row["channel_id"], bool(row["is_default"]))
 
-    Returns:
-        None.
-    """
-    channels_table(db_manager.list_channels(require_active_account()))
+
+def list_channels() -> list[Channel]:
+    """Return the active account's saved channels."""
+    rows = db_manager.list_channels(require_active_account())
+    return [channel_summary(row) for row in rows]
+
+
+async def create_private_channel(
+    client: TelegramClient, title: str, about: str
+) -> types.Channel:
+    """Create a broadcast channel without registering it as file storage."""
+    try:
+        updates = await client(
+            functions.channels.CreateChannelRequest(
+                title=title, about=about, broadcast=True
+            )
+        )
+    except errors.RPCError as error:
+        raise RuntimeError(
+            f"Telegram could not create the channel: {error}"
+        ) from error
+
+    channel = next(
+        (
+            chat
+            for chat in getattr(updates, "chats", ())
+            if isinstance(chat, types.Channel)
+        ),
+        None,
+    )
+    if channel is None or channel.access_hash is None:
+        raise RuntimeError(
+            "Telegram did not return the new channel's storage details."
+        )
+    return channel
 
 
 async def _create_channel(
@@ -73,32 +117,11 @@ async def _create_channel(
     title = title.strip()
     if not title:
         raise ValueError("Channel name cannot be empty.")
+    if title == BACKUP_CHANNEL:
+        raise ValueError(f"{BACKUP_CHANNEL} is reserved for backup and sync.")
 
-    async with connect_account(account_id=account_id, interactive=False) as client:
-        try:
-            updates = await client(
-                functions.channels.CreateChannelRequest(
-                    title=title, about="File storage for MTDrive", broadcast=True
-                )
-            )
-        except errors.RPCError as error:
-            raise RuntimeError(
-                f"Telegram could not create the channel: {error}"
-            ) from error
-
-        channel = next(
-            (
-                chat
-                for chat in getattr(updates, "chats", ())
-                if isinstance(chat, types.Channel)
-            ),
-            None,
-        )
-        if channel is None or channel.access_hash is None:
-            raise RuntimeError(
-                "Telegram did not return the new channel's storage details."
-            )
-
+    async with connect_account(account_id=account_id) as client:
+        channel = await create_private_channel(client, title, "File storage for MTDrive")
         db_manager.save_channel(
             account_id,
             channel.id,
@@ -106,17 +129,20 @@ async def _create_channel(
             channel.access_hash,
             make_default=make_default,
         )
+        from .sync import after_change
+
+        await after_change(account_id, client)
     return channel.title, channel.id
 
 
-async def initialize_storage(name: str) -> None:
-    """Show the saved default channel or create one.
+async def initialize_storage(name: str = DEFAULT_CHANNEL_NAME) -> Channel:
+    """Return the saved default channel or create one.
 
     Args:
         name: Title to use when creating the default channel.
 
     Returns:
-        None.
+        The default channel.
     """
     account_id = require_active_account()
     default = db_manager.get_default_channel(account_id)
@@ -125,22 +151,24 @@ async def initialize_storage(name: str) -> None:
         default = db_manager.get_default_channel(account_id)
         if default is None:
             raise RuntimeError(
-                "The default channel changed during initialization. Run 'mtdrive init' again."
+                "The default channel changed during initialization. Retry initialization."
             )
-    init_panel(default["name"], default["channel_id"], title="MTDrive Default Channel")
+    return channel_summary(default)
 
 
-async def create_channel(title: str) -> None:
-    """Create and display a private storage channel.
-
-    Args:
-        title: Channel title.
-
-    Returns:
-        None.
-    """
+async def create_channel(title: str) -> Channel:
+    """Create and return a private storage channel."""
     name, channel_id = await _create_channel(require_active_account(), title)
-    init_panel(name, channel_id, title="MTDrive Channel Created")
+    return Channel(name, channel_id, False)
+
+
+async def set_default_channel(channel_id: int) -> None:
+    """Switch the default without moving files or changing queued destinations."""
+    from .sync import after_change
+
+    account_id = require_active_account()
+    db_manager.set_default_channel(account_id, channel_id)
+    await after_change(account_id)
 
 
 async def delete_channel(channel_id: int) -> None:
@@ -160,7 +188,7 @@ async def delete_channel(channel_id: int) -> None:
         )
 
     target = types.InputChannel(channel_id, channel["access_hash"])
-    async with connect_account(account_id=account_id, interactive=False) as client:
+    async with connect_account(account_id=account_id) as client:
         try:
             await client(functions.channels.DeleteChannelRequest(target))
         except errors.RPCError as error:
@@ -168,5 +196,6 @@ async def delete_channel(channel_id: int) -> None:
                 f"Telegram could not delete channel {channel_id}: {error}"
             ) from error
         db_manager.delete_channel(account_id, channel_id)
+        from .sync import after_change
 
-    console.print(f"Deleted channel {channel_id}.", style="success")
+        await after_change(account_id, client)

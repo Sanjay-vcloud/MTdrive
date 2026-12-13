@@ -1,6 +1,7 @@
 from argparse import Namespace
 
 from ..core.channel import initialize_storage
+from ..utils.ui import init_panel
 
 
 async def init_command(args: Namespace) -> None:
@@ -12,4 +13,5 @@ async def init_command(args: Namespace) -> None:
     Returns:
         None.
     """
-    await initialize_storage(args.name)
+    default = await initialize_storage(args.name)
+    init_panel(default.name, default.channel_id, title="MTDrive Default Channel")

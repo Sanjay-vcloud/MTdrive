@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 from rich.progress import (
@@ -12,11 +12,21 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
+from ...core.storage import TransferPhase, TransferProgress
 from .console import error_console
+
+_LABELS = {
+    TransferPhase.PREPARE: "Preparing file",
+    TransferPhase.UPLOAD: "Uploading",
+    TransferPhase.SAVE: "Saving file details",
+    TransferPhase.CLEANUP: "Cleaning up uploaded parts",
+    TransferPhase.DOWNLOAD: "Downloading",
+    TransferPhase.VERIFY: "Verifying and assembling",
+}
 
 
 @contextmanager
-def transfer_progress() -> Iterator[Callable[[str, int, int | None], None]]:
+def transfer_progress() -> Iterator[TransferProgress]:
     """Render one live progress row for the whole file.
 
     Yields:
@@ -38,8 +48,9 @@ def transfer_progress() -> Iterator[Callable[[str, int, int | None], None]]:
         task = progress.add_task("Preparing", total=None)
         phase = "Preparing"
 
-        def update(description: str, completed: int, total: int | None) -> None:
+        def update(event: TransferPhase, completed: int, total: int | None) -> None:
             nonlocal phase, task
+            description = _LABELS[event]
             if description != phase:
                 phase = description
                 progress.remove_task(task)

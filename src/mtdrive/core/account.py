@@ -1,6 +1,10 @@
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .telegram_client import Login
 
 DATA_DIR = (
     Path(os.environ.get("MTDRIVE_DATA_DIR", Path.home() / ".mtdrive"))
@@ -11,7 +15,7 @@ DATA_DIR = (
 
 @dataclass(frozen=True)
 class AccountDetails:
-    """Local account details used by the status display."""
+    """Local account details from the registry."""
 
     account_id: int
     first_name: str | None
@@ -48,19 +52,22 @@ def _session_path(account_id: int) -> Path:
     return account_directory(account_id) / "MTDrive.session"
 
 
-async def add_account() -> None:
-    """Prompt for a Telegram login and save the authenticated account.
+def get_account_status() -> tuple[int | None, list[AccountDetails]]:
+    """Return the active ID and all logged-in profiles."""
+    from .db_manager import get_account_status as read_status
 
-    Returns:
-        None.
-    """
+    return read_status()
+
+
+async def add_account(login: "Login") -> tuple[str | None, int]:
+    """Authenticate with the supplied callback and return the first name and ID."""
     from .telegram_client import connect_account
 
-    async with connect_account(interactive=True, addacc=True) as client:
+    async with connect_account(login=login, addacc=True) as client:
         me = await client.get_me()
         if me is None:
             raise RuntimeError("Failed to retrieve the logged-in Telegram user.")
-        print(f"Logged in as {me.first_name} (ID: {me.id})")
+        return me.first_name, me.id
 
 
 async def switch_account(account_id: int) -> None:
@@ -75,10 +82,8 @@ async def switch_account(account_id: int) -> None:
     from .db_manager import set_active_account
     from .telegram_client import connect_account
 
-    async with connect_account(account_id=account_id, interactive=False):
+    async with connect_account(account_id=account_id):
         set_active_account(account_id)
-
-    print(f"Switched to Telegram account {account_id}.")
 
 
 async def logout_account(account_id: int) -> None:
@@ -93,9 +98,7 @@ async def logout_account(account_id: int) -> None:
     from .db_manager import mark_account_logged_out
     from .telegram_client import connect_account
 
-    async with connect_account(account_id=account_id, interactive=False) as client:
+    async with connect_account(account_id=account_id) as client:
         if not await client.log_out():
             raise RuntimeError(f"Telegram could not log out account {account_id}.")
         mark_account_logged_out(account_id)
-
-    print(f"Logged out of Telegram account {account_id}.")

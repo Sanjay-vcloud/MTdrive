@@ -4,11 +4,13 @@ from pathlib import Path
 from . import __version__
 from .commands import account, channel
 from .commands import queue as queue_commands
+from .commands.backup import backup_command
 from .commands.delete import delete_command
 from .commands.download import download_command
 from .commands.init import init_command
 from .commands.ls import ls_command
 from .commands.status import status_command
+from .commands.sync import restore_command, sync_command
 from .commands.upload import upload_command
 from .core.channel import DEFAULT_CHANNEL_NAME
 from .core.storage import DEFAULT_WORKERS
@@ -29,6 +31,8 @@ def positive_int(value: str) -> int:
         raise argparse.ArgumentTypeError("expected a positive integer") from None
     if number < 1:
         raise argparse.ArgumentTypeError("expected a positive integer")
+    if number > 2**63 - 1:
+        raise argparse.ArgumentTypeError("value exceeds the signed 64-bit range")
     return number
 
 
@@ -42,20 +46,62 @@ def create_parser() -> argparse.ArgumentParser:
         prog="mtdrive",
         description="Personal file storage backed by Telegram.",
     )
+
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
+    # init command
     init = commands.add_parser("init", help="Set up the default storage channel")
     init.add_argument(
         "--name", default=DEFAULT_CHANNEL_NAME, help="Storage channel title"
     )
     init.set_defaults(handler=init_command)
+
+    backup = commands.add_parser(
+        "backup", help="Back up the active account's metadata and queue to Telegram"
+    )
+    backup.add_argument(
+        "--include-global",
+        action="store_true",
+        help="Also upload the registry of all local accounts to this account's channel",
+    )
+    backup.set_defaults(handler=backup_command)
+
+    sync = commands.add_parser("sync", help="Merge account metadata across devices")
+    sync.set_defaults(handler=sync_command)
+    sync.add_argument(
+        "--prefer", choices=("local", "remote"),
+        help="Resolve conflicting records during two-way sync",
+    )
+    modes = sync.add_subparsers(dest="mode")
+    modes.add_parser("status", help="Compare local and remote metadata")
+    modes.add_parser("push", help="Publish pending changes")
+    modes.add_parser("pull", help="Apply remote changes and keep pending local changes")
+    auto = modes.add_parser("auto", help="Set automatic sync for this account and device")
+    auto.add_argument("setting", choices=("on", "off"))
+
+    restore = commands.add_parser(
+        "restore", help="Recover the active account's file index"
+    )
+    selection = restore.add_mutually_exclusive_group()
+    selection.add_argument("--list", action="store_true", help="List metadata backups")
+    selection.add_argument(
+        "--message-id", type=positive_int, help="Backup message ID (default: latest)"
+    )
+    restore.add_argument(
+        "--replace", action="store_true",
+        help="Save a safety copy and replace existing metadata",
+    )
+    restore.set_defaults(handler=restore_command)
+
+    # status command
     commands.add_parser(
         "status", help="Show the active account and other logged-in accounts"
     ).set_defaults(handler=status_command)
 
+    # account and channel commands
     accounts = commands.add_parser("account", help="Manage saved Telegram accounts")
     account_commands = accounts.add_subparsers(dest="action", required=True)
     account_commands.add_parser("add", help="Add a Telegram account").set_defaults(
@@ -77,12 +123,21 @@ def create_parser() -> argparse.ArgumentParser:
     create.add_argument("title")
     create.set_defaults(handler=channel.create_command)
     delete = channel_commands.add_parser("delete", help="Delete a storage channel")
-    delete.add_argument("channel_id", type=int)
+    delete.add_argument("channel_id", type=positive_int)
+    delete.add_argument(
+        "--dry-run", action="store_true", help="Preview local impact without deleting"
+    )
     delete.set_defaults(handler=channel.delete_command)
+    select = channel_commands.add_parser(
+        "set-default", help="Choose an existing channel as the default"
+    )
+    select.add_argument("channel_id", type=positive_int)
+    select.set_defaults(handler=channel.set_default_command)
 
+    # file commands
     files = commands.add_parser("ls", help="List files saved in a storage channel")
     files.add_argument(
-        "--channel", type=int, help="Use this channel ID instead of the default"
+        "--channel", type=positive_int, help="Use this channel ID instead of the default"
     )
     files.add_argument(
         "--limit", type=positive_int, help="Maximum number of files to show"
@@ -92,14 +147,18 @@ def create_parser() -> argparse.ArgumentParser:
     delete_file = commands.add_parser("delete", help="Delete one or more saved files")
     delete_file.add_argument("file_ids", nargs="+", metavar="FILE_ID")
     delete_file.add_argument(
-        "--channel", type=int, help="Use this channel ID instead of the default"
+        "--channel", type=positive_int, help="Use this channel ID instead of the default"
+    )
+    delete_file.add_argument(
+        "--dry-run", action="store_true", help="Validate and preview files without deleting"
     )
     delete_file.set_defaults(handler=delete_command)
 
+    # upload and download commands
     upload = commands.add_parser("upload", help="Upload one file")
     upload.add_argument("file_path", type=Path)
     upload.add_argument(
-        "--channel", type=int, help="Use this channel ID instead of the default"
+        "--channel", type=positive_int, help="Use this channel ID instead of the default"
     )
     upload.add_argument(
         "--caption", help="File caption (defaults to the generated file ID)"
@@ -134,7 +193,7 @@ def create_parser() -> argparse.ArgumentParser:
                 add.add_argument("file_path", type=Path)
                 add.add_argument(
                     "--channel",
-                    type=int,
+                    type=positive_int,
                     help="Storage channel ID (defaults to the account's default channel)",
                 )
                 add.add_argument("--caption", help="Caption for the first document")

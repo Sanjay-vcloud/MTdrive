@@ -4,6 +4,7 @@ from sqlite3 import Error as DatabaseError
 from telethon.errors import RPCError
 
 from .cli import create_parser
+from .core.channel import NoActiveAccount, NoDefaultChannel
 from .utils import setup_logging
 from .utils.ui import print_error
 
@@ -26,7 +27,12 @@ def run() -> int:
         DatabaseError,
         RPCError,
     ) as error:
-        print_error(f"mtdrive: {error}")
+        hint = ""
+        if isinstance(error, NoActiveAccount):
+            hint = " Run 'mtdrive account add' or 'mtdrive account switch'."
+        elif isinstance(error, NoDefaultChannel):
+            hint = " Run 'mtdrive init', 'mtdrive channel set-default ID' or pass --channel."
+        print_error(f"mtdrive: {error}{hint}")
         return 1
     except KeyboardInterrupt:
         print_error("Interrupted.")

@@ -1,110 +1,178 @@
 # MTDrive
 
-MTDrive is a Python CLI for personal file storage backed by Telegram.
+MTDrive is a Python command-line tool for storing personal files in private
+Telegram channels. Upload a file, keep its MTDrive file ID, and use that ID
+to download and verify the file later.
+
+Telegram holds the documents. A local SQLite index maps each file ID to its
+channel, ordered message IDs, sizes and SHA-256 hashes. **Back up the index**
+so you can recover that mapping after losing a device.
+
+[Installation](#installation) · [Quick start](#quick-start) · [Command reference](docs/cli.md) · [Backup and sync](docs/recovery.md) · [Troubleshooting](docs/troubleshooting.md) · [Python API](docs/development.md)
+
+## Features
+
+- Switch between Telegram accounts with separate indexes and transfer queues.
+- Organize files across private channels and list them from local metadata.
+- Split large files into documents of up to 2,000,000,000 bytes each and
+  verify the parts before publishing a download.
+- Queue transfers for later and retry jobs that failed or were interrupted.
+- Save SQLite snapshots and restore a selected version of the file index.
+- Merge metadata across devices with conflict detection and optional automatic sync.
+
+## Installation
+
+Use Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), and a Telegram
+user account. Run the following from the project root, where `pyproject.toml`
+and `uv.lock` live.
 
 ```sh
+uv sync --locked
+uv run mtdrive --version
 uv run mtdrive --help
+```
+
+### Configure Telegram
+
+Obtain an API ID and API hash for your application from
+[Telegram's developer portal](https://my.telegram.org/apps). Set them in
+your shell or edit a local `.env` file in the project root. Replace both
+example values with your own.
+
+```dotenv
+TELEGRAM_API_ID=12345678
+TELEGRAM_API_HASH=replace_with_your_api_hash
+```
+
+| Setting | Purpose |
+| --- | --- |
+| `TELEGRAM_API_ID` | Positive numeric application ID for Telegram connections. |
+| `TELEGRAM_API_HASH` | Application credential paired with the API ID. |
+| `MTDRIVE_DATA_DIR` | Optional data directory. Defaults to `~/.mtdrive`. Export this in the shell before launching MTDrive. |
+
+The data directory is resolved before MTDrive loads Telegram credentials
+from `.env`. Changing directories gives you a different account registry.
+Keep credentials, login codes and session files private.
+
+## Quick start
+
+### 1. Sign in
+
+```sh
+uv run mtdrive account add
 uv run mtdrive status
 ```
 
-`status` shows the active account and saved logins. Run `uv run mtdrive init`
-to create the active account's default private storage channel. Use
-`uv run mtdrive channel list` to find an alternative channel ID.
+Follow the phone, verification code and two-step password prompts as
+applicable. Check the active account in `status`. If you already had an
+active account, use `uv run mtdrive account switch ACCOUNT_ID` to change it.
 
-## List files
+### 2. Choose the right starting point
 
-```sh
-uv run mtdrive ls
-uv run mtdrive ls --channel 123456789 --limit 10
-```
+| Situation | Next command |
+| --- | --- |
+| First time using MTDrive | `uv run mtdrive init` creates the default private channel. |
+| Second device with an existing sync history | `uv run mtdrive sync pull` retrieves the shared index. |
+| Lost local data and have a backup | `uv run mtdrive restore --list` shows snapshots. Use `uv run mtdrive restore` for the latest. |
 
-`ls` reads saved file metadata for the active account from SQLite. It shows
-the default channel unless you pass `--channel` and lists the newest files
-first. Use the displayed file ID with `mtdrive download`.
+On a new device, pull or restore **before** running `init` to avoid creating
+a second default channel. Check the result with `uv run mtdrive channel list`.
 
-## Upload and download
+### 3. Upload and download a file
 
-```sh
-uv run mtdrive upload ./archive.zip
-uv run mtdrive upload ./archive.zip --channel 123456789 --caption "Backup" --workers 4
-uv run mtdrive download FILE_ID --output ./restored.zip --workers 4
-```
-
-Upload prints a file ID. It sends one file to the default channel unless
-`--channel` is provided. The first document uses the supplied caption or
-the file ID. Files up to 2 GB (2,000,000,000 bytes) use one Telegram document.
-Larger files are split into 2 GB documents plus any remainder. For example,
-a 5 GB file uses three documents of 2 GB, 2 GB, and 1 GB.
-[TechLabTools](https://pypi.org/project/techlabtools/) transfers each document
-using up to `--workers` parallel connections (default four), including files
-stored as one document. Telethon uses `cryptg` for encryption acceleration.
-
-Download defaults to the original filename in the current directory. The
-destination directory must exist and the destination file must be new.
-MTDrive verifies the part sizes and available SHA-256 hashes, then assembles
-the file in the original order. Upload stages parts on disk. Download needs
-space for both the temporary parts and the assembled file in the destination
-directory.
-
-## Delete files
+Try an existing, nonempty file. This example uses the project's README.
 
 ```sh
-uv run mtdrive delete FILE_ID
-uv run mtdrive delete FILE_ID_1 FILE_ID_2 --channel 123456789
+uv run mtdrive upload ./README.md --caption "MTDrive guide"
+uv run mtdrive ls --limit 10
 ```
 
-Use the IDs from `mtdrive ls`. Omit `--channel` to use the default channel.
-MTDrive validates that every ID belongs to the selected channel before
-deleting anything. It deletes the Telegram documents for each file and then
-removes its local metadata. If Telegram rejects a deletion, the command stops
-and any files already reported as deleted stay deleted.
-
-## Transfer queue
+Copy the **file ID** from the upload result or listing. Replace `FILE_ID`
+below with that value. Choose a new output filename in an existing directory.
 
 ```sh
-uv run mtdrive uploadqueue add ./archive.zip --workers 4 --caption "Backup"
-uv run mtdrive uploadqueue add ./notes.pdf --channel 123456789
-uv run mtdrive downloadqueue add FILE_ID --output ./restored.zip
-uv run mtdrive queue list
-uv run mtdrive queue start
+uv run mtdrive download FILE_ID --output ./README.downloaded.md
 ```
 
-Jobs are saved per account. Adding an upload records the channel selected at
-that time. Adding a download saves its absolute output path. `queue start`
-runs the jobs present at startup in insertion order, one at a time. Use
-`uploadqueue start` or `downloadqueue start` to run only that transfer type.
-`--worker` is an alias for `--workers` on queue add commands.
+MTDrive refuses to overwrite an existing destination. The upload stages
+parts in a temporary directory. Allow enough free space on download for
+both the parts and the assembled file.
 
-A failed or interrupted job stays in the queue along with later jobs.
-Successful jobs are removed. Resolve the issue and run the queue again, or
-skip a job with `uv run mtdrive queue remove JOB_ID`. If a download already
-published its output before interruption, MTDrive preserves the file and
-reports the existing destination on retry.
+### 4. Protect the index
 
-## Where to read the code
+```sh
+uv run mtdrive backup
+```
 
-1. `main.py` starts the CLI and runs the chosen async command.
-2. `cli.py` defines the arguments and dispatches to `commands/`.
-3. `core/account.py`, `core/channel.py`, and `core/storage.py` hold the
-   account, storage channel, and file transfer services.
-4. `core/db_manager.py` manages SQLite schemas and metadata.
-5. `core/transfer_queue.py` prepares and executes persisted transfer jobs.
-6. `core/telegram_client.py` opens a saved Telethon session or stages an
-   interactive login and always disconnects when the context exits.
+This saves the active account's `metadata.db`, including pending queue jobs,
+in an owner-only Telegram channel named `backup_mtdrive`. Reserve that name
+for backups and sync. MTDrive creates
+that channel if it is missing. Each run adds a new snapshot.
 
-## Local data
+**Keep an independent copy of important files.** Backups and sync revisions
+contain metadata. They cannot recover documents deleted from Telegram.
+MTDrive adds no application-level encryption to uploaded files, database
+snapshots or sync documents. Keep the backup channel private.
 
-MTDrive stores its data in `~/.mtdrive` by default. Set `MTDRIVE_DATA_DIR`
-to use another directory. A new data directory starts with an empty account
-registry.
+## Everyday commands
 
-- `global.db` stores account profiles and login state in `accounts` and the
-  active account in `app_settings`.
-- `accounts/<account-id>/MTDrive.session` stores the Telethon session.
-- `accounts/<account-id>/metadata.db` stores channels, files, and
-  ordered file parts, including file and part SHA-256 metadata. Deleting a channel from SQLite cascades to its
-  files and parts.
+Replace uppercase placeholders with your own values. Use `--help` after any
+command to see its options.
 
-The Telegram client reads `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from
-the environment. Keep the data directory private because it contains session
-credentials.
+| Task | Command |
+| --- | --- |
+| Show signed-in accounts | `uv run mtdrive status` |
+| Create a separate channel | `uv run mtdrive channel create "Photos"` |
+| Change the default channel | `uv run mtdrive channel set-default CHANNEL_ID` |
+| List a channel's files | `uv run mtdrive ls --channel CHANNEL_ID` |
+| Upload to that channel | `uv run mtdrive upload ./photo.jpg --channel CHANNEL_ID` |
+| Queue an upload | `uv run mtdrive uploadqueue add ./archive.zip` |
+| Queue a download | `uv run mtdrive downloadqueue add FILE_ID --output ./copy.zip` |
+| Inspect pending jobs | `uv run mtdrive queue list` |
+| Run pending jobs in order | `uv run mtdrive queue start` |
+| Remove a pending job | `uv run mtdrive queue remove JOB_ID` |
+| Preview file deletion | `uv run mtdrive delete FILE_ID --dry-run` |
+| Preview channel deletion | `uv run mtdrive channel delete CHANNEL_ID --dry-run` |
+
+Changing the default affects future operations. Already queued uploads retain
+their original destinations. Both deletion previews use only the local index.
+Removing a queue job leaves the source file intact. **File and channel
+deletion removes Telegram content without a confirmation prompt.** Review
+the [command reference](docs/cli.md#delete-files) before deleting anything.
+
+## Backup, restore and sync
+
+| Goal | Command | Effect |
+| --- | --- | --- |
+| Save a historical copy | `uv run mtdrive backup` | Posts a new per-account SQLite snapshot. |
+| Include all local account profiles | `uv run mtdrive backup --include-global` | Also posts `global.db` to the active account's channel. |
+| Recover a specific snapshot | `uv run mtdrive restore --message-id MESSAGE_ID` | Imports the selected index. An existing index requires `--replace` and gets a local safety copy. |
+| Compare device and shared indexes | `uv run mtdrive sync status` | Reports pending changes and conflicts. |
+| Merge both directions | `uv run mtdrive sync` | Combines independent changes and stops on conflicts. |
+| Publish or fetch changes | `uv run mtdrive sync push` or `uv run mtdrive sync pull` | Transfers metadata in the chosen direction. |
+
+To start using multiple devices, run `uv run mtdrive sync` on the original
+device. Sign in to the same account on the other device and run
+`uv run mtdrive sync pull`. Check `sync status` on both devices.
+
+Automatic sync defaults to off. Enable it on each device with
+`uv run mtdrive sync auto on`. It runs after successful uploads, file
+deletions, channel creation or deletion, and default channel changes. It does not poll in the
+background. Use `uv run mtdrive sync auto off` to disable it.
+
+The transfer queue, account registry and login sessions stay local during
+sync. Restore preserves the current device's queue. See the
+[recovery guide](docs/recovery.md) for conflict resolution and snapshot limits.
+
+## Development
+
+MTDrive exposes Python services independently of the CLI and Rich UI. The
+[development guide](docs/development.md) covers the service API, SQLite
+layout, test suite and contribution workflow.
+
+```sh
+uv run --locked python -m unittest discover -s tests -v
+```
+
+The tests use temporary databases and simulated Telegram clients. See the
+[documentation index](docs/README.md) for all guides.

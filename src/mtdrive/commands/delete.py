@@ -1,8 +1,8 @@
 from argparse import Namespace
 from contextlib import aclosing
 
-from ..core.storage import delete_files
-from ..utils.ui import print_success
+from ..core.storage import delete_files, preview_deletion
+from ..utils.ui import console, print_success
 
 
 async def delete_command(args: Namespace) -> None:
@@ -14,6 +14,17 @@ async def delete_command(args: Namespace) -> None:
     Returns:
         None after reporting each successful deletion.
     """
+    if args.dry_run:
+        channel, targets = preview_deletion(args.file_ids, channel_id=args.channel)
+        console.print(
+            f"Would delete from {channel.name} (ID: {channel.channel_id})", markup=False
+        )
+        for item in targets:
+            console.print(
+                f"{item.filename} · {item.file_id} · Documents: {len(item.message_ids)}",
+                markup=False,
+            )
+        return
     async with aclosing(
         delete_files(args.file_ids, channel_id=args.channel)
     ) as deleted:
