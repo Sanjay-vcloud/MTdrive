@@ -8,10 +8,11 @@ Telegram holds the documents. A local SQLite index maps each file ID to its
 channel, ordered message IDs, sizes and SHA-256 hashes. **Back up the index**
 so you can recover that mapping after losing a device.
 
-[Installation](#installation) · [Quick start](#quick-start) · [Command reference](docs/cli.md) · [Backup and sync](docs/recovery.md) · [Troubleshooting](docs/troubleshooting.md) · [Python API](docs/development.md)
+[Installation](#installation) · [Quick start](#quick-start) · [Interactive terminal](docs/interactive.md) · [Command reference](docs/cli.md) · [Backup and sync](docs/recovery.md) · [Troubleshooting](docs/troubleshooting.md) · [Python API](docs/development.md)
 
 ## Features
 
+- [Share a private channel](docs/shared.md) with read-only access for other Telegram accounts.
 - Switch between Telegram accounts with separate indexes and transfer queues.
 - Organize files across private channels and list them from local metadata.
 - Split large files into documents of up to 2,000,000,000 bytes each and
@@ -53,6 +54,36 @@ TELEGRAM_API_HASH=replace_with_your_api_hash
 The data directory is resolved before MTDrive loads Telegram credentials
 from `.env`. Changing directories gives you a different account registry.
 Keep credentials, login codes and session files private.
+
+## Interactive mode
+
+Open the optional full-screen interface with either command.
+
+```sh
+uv run --extra tui mtdrive interactive
+uv run --extra tui mtdrive -i
+```
+
+![MTDrive dashboard in the Ember theme with sample files](docs/ember.png)
+
+Press **T** to preview themes with the arrow keys. Choose **Ember**, **Tide**,
+**Grove**, **Iris**, **Linen**, **High-Contrast** or a built-in Textual theme. **Enter** saves
+your choice locally and **Esc** restores the previous appearance.
+
+The file picker shows the current folder above the list. In **Queue**,
+highlight a job and press **Enter** to inspect the full path and file ID.
+
+Use the arrow keys and Enter to navigate, **Ctrl+P** for the command palette
+and **?** for help. Browse files, mark several with Space and press **U** to
+upload or **D** to download. Press **Ctrl+C** to stop a running task or
+**Q** to quit. Use **Ctrl+Q** to quit from a form. See the [interactive guide](docs/interactive.md) for first login,
+keyboard shortcuts, queue controls and recovery.
+
+In **Accounts**, select a saved login and press Enter or click **Switch**.
+The selection updates locally. The next network operation verifies the session.
+
+The ordinary CLI works without Textual. The rest of this guide uses one-shot
+commands that share the same local data as interactive mode.
 
 ## Quick start
 
@@ -98,6 +129,11 @@ MTDrive refuses to overwrite an existing destination. The upload stages
 parts in a temporary directory. Allow enough free space on download for
 both the parts and the assembled file.
 
+When Telegram asks for a short pause during upload, MTDrive waits and retries
+the affected chunk automatically. If a previous run stopped, choose **Queue →
+Start / retry** or run `uv run mtdrive queue start`. Leave existing jobs in
+the queue to avoid adding duplicates.
+
 ### 4. Protect the index
 
 ```sh
@@ -124,6 +160,7 @@ command to see its options.
 | Show signed-in accounts | `uv run mtdrive status` |
 | Create a separate channel | `uv run mtdrive channel create "Photos"` |
 | Change the default channel | `uv run mtdrive channel set-default CHANNEL_ID` |
+| List files alphabetically | `uv run mtdrive ls --sort name` (A–Z) or `--sort name-desc` (Z–A) |
 | List a channel's files | `uv run mtdrive ls --channel CHANNEL_ID` |
 | Upload to that channel | `uv run mtdrive upload ./photo.jpg --channel CHANNEL_ID` |
 | Queue an upload | `uv run mtdrive uploadqueue add ./archive.zip` |
@@ -139,6 +176,17 @@ their original destinations. Both deletion previews use only the local index.
 Removing a queue job leaves the source file intact. **File and channel
 deletion removes Telegram content without a confirmation prompt.** Review
 the [command reference](docs/cli.md#delete-files) before deleting anything.
+
+## Shared Drives
+
+In **Channels**, choose **Sharing** to publish the selected channel's file
+index. Invite a subscriber through Telegram. On their own account they can
+choose **Shared → Discover → Connect / open**, then search, sort and download
+files, including multipart uploads. No login or backup exchange is needed.
+
+Everyone in the channel can see its history and future posts. Keep
+`backup_mtdrive` owner-only. Remove members through Telegram to revoke
+membership. See [Shared Drives](docs/shared.md) for limits and refresh behavior.
 
 ## Backup, restore and sync
 
@@ -157,8 +205,11 @@ device. Sign in to the same account on the other device and run
 
 Automatic sync defaults to off. Enable it on each device with
 `uv run mtdrive sync auto on`. It runs after successful uploads, file
-deletions, channel creation or deletion, and default channel changes. It does not poll in the
-background. Use `uv run mtdrive sync auto off` to disable it.
+deletions, channel creation or deletion, and default channel changes.
+In interactive mode, **Settings → Auto sync** also enables a two-way merge
+on startup, when switching to that account and every five minutes while
+open. The header shows progress, the last successful merge time or a
+conflict or error. Use `uv run mtdrive sync auto off` to disable it.
 
 The transfer queue, account registry and login sessions stay local during
 sync. Restore preserves the current device's queue. See the
@@ -171,7 +222,7 @@ MTDrive exposes Python services independently of the CLI and Rich UI. The
 layout, test suite and contribution workflow.
 
 ```sh
-uv run --locked python -m unittest discover -s tests -v
+uv run --locked --extra tui python -m unittest discover -s tests -v
 ```
 
 The tests use temporary databases and simulated Telegram clients. See the

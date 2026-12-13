@@ -6,6 +6,8 @@ a default channel.
 
 | Guide | What you can do |
 | --- | --- |
+| [Interactive terminal](interactive.md) | Open the dashboard, browse files, run transfers and use keyboard shortcuts. |
+| [Shared Drives](shared.md) | Share a channel with another account and download files as a subscriber. |
 | [Command reference](cli.md) | Manage accounts, select channels, transfer files, run queues and identify the correct ID. |
 | [Backup, restore and sync](recovery.md) | Choose a snapshot, connect another device, understand what travels and resolve conflicts. |
 | [Troubleshooting](troubleshooting.md) | Diagnose login problems, failed transfers, queue locks and missing sync history. |

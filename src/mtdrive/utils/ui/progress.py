@@ -18,6 +18,7 @@ from .console import error_console
 _LABELS = {
     TransferPhase.PREPARE: "Preparing file",
     TransferPhase.UPLOAD: "Uploading",
+    TransferPhase.WAIT: "Waiting for Telegram",
     TransferPhase.SAVE: "Saving file details",
     TransferPhase.CLEANUP: "Cleaning up uploaded parts",
     TransferPhase.DOWNLOAD: "Downloading",

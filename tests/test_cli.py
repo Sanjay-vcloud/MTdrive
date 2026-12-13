@@ -67,7 +67,7 @@ class CLI(unittest.TestCase):
         for channel in self.channels.values():
             yield SimpleNamespace(entity=channel)
 
-    async def history(self, target, reverse=False):
+    async def history(self, target, reverse=False, **kwargs):
         for key in sorted(self.messages, reverse=not reverse):
             if self.messages[key].channel == target.id:
                 yield self.messages[key]
@@ -82,6 +82,7 @@ class CLI(unittest.TestCase):
         options["progress_bar_function"](len(message.document), len(message.document))
 
     def send(self, target, document, *, caption, **options):
+        name = getattr(document, "name", None)
         if isinstance(document, str):
             document = Path(document).read_bytes()
         elif isinstance(document, io.BytesIO):
@@ -89,7 +90,7 @@ class CLI(unittest.TestCase):
         key = len(self.messages) + 1
         owner = target.id if isinstance(target, types.Channel) else target.channel_id
         self.messages[key] = SimpleNamespace(
-            id=key, document=document, raw_text=caption, channel=owner
+            id=key, document=document, raw_text=caption, channel=owner, file=SimpleNamespace(name=name)
         )
         return self.messages[key]
 
@@ -138,6 +139,60 @@ class CLI(unittest.TestCase):
         self.cli("channel", "set-default", 10)
         self.cli("account", "logout", 1)
         self.assertIsNone(db.get_active_account())
+
+    def test_shared_drives_through_cli(self):
+        from mtdrive.core import shared
+
+        self.login()
+        self.cli("shared", "enable", 10)
+        self.cli("upload", self.source)
+        file_id = db.list_files(1, 10)[0]["file_id"]
+        self.assertIn("Publisher", self.cli("shared", "list"))
+        self.assertEqual(self.messages[5].file.name, shared.NAME)
+        self.assertNotIn(b"access_hash", self.messages[5].document)
+        # Simulate another login receiving its own channel entity.
+        db.register_account(2)
+        db.set_active_account(2)
+        self.client.get_me.return_value.id = 2
+        account._session_path(2).touch()
+        self.channels[10].creator = False
+        self.channels[10].access_hash = 765
+        manifest = self.messages[5]
+        raw = manifest.document
+        manifest.document = SimpleNamespace(size=len(raw))
+        self.client.download_media.side_effect = lambda *a, **kw: raw
+        self.assertIn("Read only", self.cli("shared", "discover"))
+        self.cli("shared", "connect", 10)
+        self.cli("shared", "refresh", 10)
+        self.assertIn("sample.txt", self.cli("shared", "ls", 10, "--search", "SAMPLE", "--sort", "name"))
+        self.cli("shared", "download", 10, file_id, "--output", self.output)
+        self.assertEqual(self.output.read_bytes(), self.source.read_bytes())
+        self.cli("shared", "queue", 10, file_id, "--output", self.root / "queued")
+        self.cli("queue", "start")
+        self.assertEqual((self.root / "queued").read_bytes(), self.source.read_bytes())
+        self.cli("shared", "enable", 10, code=1)
+        self.cli("shared", "disconnect", 10)
+        self.cli("shared", "ls", 10, code=1)
+        self.cli("shared", "connect", 0, code=2)
+        self.cli("shared", "queue", 10, file_id, "--workers", 0, code=2)
+        db.set_active_account(1)
+        self.client.get_me.return_value.id = 1
+        self.channels[10].creator = True
+        self.cli("shared", "disable", 10)
+        self.assertEqual(self.messages[6].raw_text, shared.TAG + " off")
+
+    def test_ls_sort_by_name(self):
+        self.login()
+        for i, name in enumerate(("Day2.mkv", "day10.mkv")):
+            db.record_file(
+                1, file_id=f"file{i}", filename=name, size_bytes=1,
+                channel_id=10, caption=None, parts=[(i + 1, 1, None)],
+            )
+        first = self.cli("ls", "--sort", "name", "--limit", 1)
+        self.assertIn("Day2.mkv", first)
+        self.assertNotIn("day10.mkv", first)
+        self.assertIn("day10.mkv", self.cli("ls", "--sort", "name-desc", "--limit", 1))
+        self.cli("ls", "--sort", "unknown", code=2)
 
     def test_multipart_and_delete_preview(self):
         self.login()

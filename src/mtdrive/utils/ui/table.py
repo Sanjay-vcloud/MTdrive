@@ -90,6 +90,7 @@ def queue_table(jobs: list[TransferJob]) -> None:
         if job.kind == "upload":
             route = f"{job.path} → Channel {job.channel_id}"
         else:
-            route = f"{job.file_id} → {job.path}"
+            source = f"Shared {job.drive_id} · " if job.drive_id else ""
+            route = f"{source}{job.file_id} → {job.path}"
         table.add_row(str(job.id), job.kind, Text(route), str(job.workers))
     console.print(table)

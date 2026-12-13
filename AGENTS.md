@@ -15,7 +15,7 @@ Use Python 3.12 or newer and uv. Run these commands from the repository root.
 ```sh
 uv sync --locked
 uv run --locked mtdrive --help
-uv run --locked python -m unittest discover -s tests -v
+uv run --locked --extra tui python -m unittest discover -s tests -v
 ```
 
 With a populated virtual environment, use `.venv/bin/python -m unittest
@@ -33,10 +33,13 @@ interface into the core. All paths below are relative to `src/mtdrive/`.
 | `main.py` | Configure logging, run the async handler, translate errors into hints and exit codes. |
 | `cli.py` | Define argparse options, parse input, and select handlers. |
 | `commands/` | Collect interactive input, pass ordinary Python values to services, and present results. |
+| `tui/` | Optional Textual app, navigation, dialogs and background actions. |
 | `utils/ui/`, `utils/config.py` | Render Rich output and configure terminal and file logging. |
 | `core/account.py`, `core/telegram_client.py` | Manage account selection, profiles, session staging, identity checks, and connection lifetime. |
 | `core/channel.py` | Resolve the active account and storage channel, initialize defaults, and manage channels. |
 | `core/storage.py` | List, stage, transfer, verify, assemble, and delete files. |
+| `core/upload_transport.py` | Send upload chunks over TechLabTools connections and honor Telegram rate limits. |
+| `core/shared.py`, `core/shared_db.py` | Validate per-channel shared indexes, verify Telegram access and isolate read-only subscriptions. |
 | `core/backup.py` | Discover or create the private backup channel and send SQLite snapshots directly. |
 | `core/sync.py`, `core/sync_db.py` | Compare Telegram revisions, resolve conflicts, restore snapshots and atomically apply portable metadata. |
 | `core/transfer_queue.py` | Persist transfer requests through the database layer, lock queues, execute jobs, and handle retries. |
@@ -45,6 +48,11 @@ interface into the core. All paths below are relative to `src/mtdrive/`.
 When adding a feature, implement and test the service first. Then wire it into
 the parser, handler, and renderer as needed. Keep these boundaries intact.
 
+- Keep Textual behind the optional `tui` extra. Load it lazily through
+  `commands/interactive.py` for `interactive` and `-i`. Keep both core and
+  ordinary CLI commands usable without it. Run interactive I/O in Textual
+  workers, confirm destructive actions and test with `tests/test_tui.py`.
+  Update `docs/interactive.md` for changes to bindings or workflows.
 - Validate business rules in core even when argparse also checks input.
   Commands should call services directly and leave SQL and workflow decisions
   to core. See `commands/ls.py` and `core/storage.py:list_files`.
@@ -66,11 +74,32 @@ the parser, handler, and renderer as needed. Keep these boundaries intact.
   `accounts/<account-id>/` contains its own `MTDrive.session`, `metadata.db`,
   and queue lock database. Keep channel, file, and job lookups account-scoped.
   Provide a migration path for existing databases when changing schemas.
+- Keep terminal palettes and local theme persistence in `tui/themes.py`.
+  The plain-text `theme` file under the data directory is shared across local
+  accounts and excluded from backup and sync. Test preview, cancel and restart.
+  Keep header and dialog selectors distinct. Check rendered text on small
+  terminals and selection contrast with ANSI themes as well as RGB themes.
+- Keep standard deferred asyncio task scheduling during interactive sessions.
+  Textual's eager task factory can end Telethon's sender loops before connect
+  finishes. Exercise the real `run_async` path alongside Pilot's `run_test`.
+  Keep login timeouts around individual network waits, never user input.
+- Route interactive Stop and Quit through the active worker for all operations.
+  Await cleanup before exit, dismiss open forms without submitting them and
+  keep unfinished jobs pending. Test cancellation with simulated network waits.
+- Interactive account switching selects a locally registered login with a
+  saved session file. Keep the one-shot account switch online. Verify identity
+  before network operations and bound saved-session verification separately
+  from the transfer itself.
 - Initialization reuses the default channel if one exists. Creating another
   channel must leave the existing default unchanged. `channel set-default`
   updates the active account only and preserves saved queue destinations.
   Trigger automatic sync after the local change when enabled. Reserve
   `backup_mtdrive` for backup and sync documents.
+- Only publish a channel index with explicit owner opt-in. Keep publisher
+  digests and member caches in device-local `shared.db`. Never export an
+  access hash, unrelated channels or personal sync records to subscribers.
+  Recheck membership and shared file identity on every download. Exercise
+  both roles using simulated accounts in `tests/test_shared.py`.
 - Backup uses SQLite's backup API. Send only the active account's `metadata.db`
   (including queued jobs) by default. Require explicit opt-in for `global.db`.
   Keep sessions and lock files out. Verify the owner-only Telegram channel
@@ -82,9 +111,17 @@ the parser, handler, and renderer as needed. Keep these boundaries intact.
   during network operations before committing. Automatic sync is opt-in
   and must never roll back a completed transfer. Exercise changes against
   both simulated devices in `tests/test_sync.py`.
+- Keep opt-in startup and periodic merges in `tui/sync_monitor.py`. Use the
+  shared operation worker, defer during dialogs and foreground jobs, and
+  recheck the account and preference before connecting. Keep `sync.observe`
+  task-local and independent of Textual. Never auto-resolve conflicts.
 - Uploads split nonempty files into parts of at most 2,000,000,000 bytes.
   Preserve part order, sizes, and SHA-256 hashes. Record metadata after all
   parts succeed. Attempt cleanup of sent messages on failure or cancellation.
+- Retry Telegram flood waits at the chunk level with the same file ID,
+  index and bytes. Never blindly resend a published document. Verify
+  TechLabTools worker compatibility with `tests/test_upload_transport.py`
+  when upgrading the dependency.
 - Downloads verify part metadata, byte counts, and available hashes before
   publishing the assembled file. Never overwrite a destination or symlink.
 - Keep file and channel deletion previews (`--dry-run`) local and read-only.
@@ -94,6 +131,7 @@ the parser, handler, and renderer as needed. Keep these boundaries intact.
   Delete Telegram messages before removing each file's metadata. Report each
   success independently because later deletions can fail.
 - Queue runs process a snapshot in insertion order under a per-account lock.
+  Interactive Start now filters that snapshot to the newly enqueued IDs.
   Workers control connections per document. Keep the saved paths, channel,
   and reserved upload ID across retries. Remove only successful jobs. Stop
   on failure or interruption and leave the remaining jobs pending.

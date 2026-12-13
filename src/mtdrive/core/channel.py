@@ -196,6 +196,8 @@ async def delete_channel(channel_id: int) -> None:
                 f"Telegram could not delete channel {channel_id}: {error}"
             ) from error
         db_manager.delete_channel(account_id, channel_id)
+        from . import shared_db
+        shared_db.forget(account_id, channel_id)
         from .sync import after_change
 
         await after_change(account_id, client)

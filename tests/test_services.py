@@ -1,3 +1,4 @@
+import asyncio
 import io
 import subprocess
 import sys
@@ -24,7 +25,7 @@ class Services(unittest.IsolatedAsyncioTestCase):
 import sys
 for name in ("rich", "argparse", "mtdrive.cli", "mtdrive.commands", "mtdrive.utils"):
     sys.modules[name] = None
-from mtdrive.core import account, backup, channel, storage, transfer_queue, telegram_client
+from mtdrive.core import account, backup, channel, shared, storage, transfer_queue, telegram_client
 """],
             check=True,
         )
@@ -52,11 +53,92 @@ from mtdrive.core import account, backup, channel, storage, transfer_queue, tele
         client.start.assert_not_called()
         self.assertEqual(output.getvalue(), "")
 
+    async def test_new_connection_timeout_cleans_up_before_sign_in(self):
+        client = AsyncMock()
+        client.connect.side_effect = asyncio.Event().wait
+        login = AsyncMock()
+        with (
+            patch.object(telegram_client, "_get_credentials", return_value=(1, "test")),
+            patch.object(telegram_client, "TelegramClient", return_value=client),
+            patch.object(telegram_client, "SESSION_TIMEOUT", 0.02),
+            self.assertRaisesRegex(RuntimeError, "connection timed out"),
+        ):
+            await asyncio.wait_for(account.add_account(login), 1)
+        login.assert_not_awaited()
+        client.disconnect.assert_awaited_once()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    async def test_saved_session_timeout_disconnects_without_switching(self):
+        db_manager.register_account(1)
+        db_manager.register_account(2)
+        account._session_path(2).touch()
+        client = AsyncMock()
+        client.is_user_authorized.return_value = True
+        client.get_me.side_effect = asyncio.Event().wait
+        with (
+            patch.object(telegram_client, "_get_credentials", return_value=(1, "test")),
+            patch.object(telegram_client, "TelegramClient", return_value=client),
+            patch.object(telegram_client, "SESSION_TIMEOUT", 0.02),
+            self.assertRaisesRegex(RuntimeError, "verification timed out"),
+        ):
+            await asyncio.wait_for(account.switch_account(2), 1)
+        client.disconnect.assert_awaited_once()
+        self.assertEqual(db_manager.get_active_account(), 1)
+
+    async def test_cancel_bounds_stalled_disconnect(self):
+        db_manager.register_account(1)
+        account._session_path(1).touch()
+        client = AsyncMock()
+        client.is_user_authorized.return_value = True
+        client.get_me.return_value = SimpleNamespace(id=1, bot=False)
+        client.disconnect.side_effect = asyncio.Event().wait
+        entered = asyncio.Event()
+
+        async def operation():
+            async with telegram_client.connect_account():
+                entered.set()
+                await asyncio.Event().wait()
+
+        with (
+            patch.object(telegram_client, "_get_credentials", return_value=(1, "test")),
+            patch.object(telegram_client, "TelegramClient", return_value=client),
+            patch.object(telegram_client, "_register"),
+            patch.object(telegram_client, "SESSION_TIMEOUT", 0.05),
+            self.assertLogs(telegram_client.logger, "WARNING"),
+        ):
+            task = asyncio.create_task(operation())
+            await asyncio.wait_for(entered.wait(), 1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 1)
+        client.disconnect.assert_awaited_once()
+
     def seed(self):
         db_manager.register_account(1)
         db_manager.save_channel(1, 22, "Archive", 123, make_default=True)
         self.source = self.root / "notes.txt"
         self.source.write_bytes(b"abc")
+
+    def test_filename_order_before_limit(self):
+        self.seed()
+        for i, name in enumerate(("Day10.mkv", "day2.mkv", "Apple.txt", "zebra.txt")):
+            db_manager.record_file(
+                1, file_id=str(i), filename=name, size_bytes=1,
+                channel_id=22, caption=None, parts=[(i + 1, 1, None)],
+            )
+
+        def names(**options):
+            return [f.filename for f in storage.list_files(**options)[1]]
+
+        ordered = ["Apple.txt", "day2.mkv", "Day10.mkv", "zebra.txt"]
+        self.assertEqual(names(sort="name"), ordered)
+        self.assertEqual(names(sort="name-desc"), ordered[::-1])
+        self.assertEqual(names(sort="name", limit=2), ordered[:2])
+        self.assertEqual(names(limit=1), ["zebra.txt"])
+        with self.assertRaises(ValueError):
+            names(sort="name", limit=0)
+        with self.assertRaises(ValueError):
+            names(sort="invalid")
 
     async def test_headless_upload_and_listing(self):
         self.seed()

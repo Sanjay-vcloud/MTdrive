@@ -84,13 +84,20 @@ documents in the same private `backup_mtdrive` channel.
 | `sync` | Merge independent edits in both directions. |
 | `sync push` | Publish local changes. Stops if remote changes need to be pulled first. |
 | `sync pull` | Apply remote changes while keeping independent local edits pending. |
-| `sync auto on` / `sync auto off` | Enable or disable sync after local changes for this account on this device. |
+| `sync auto on` / `sync auto off` | Toggle sync after changes and scheduled interactive merges for this account on this device. |
 
 Automatic sync starts disabled. When enabled, it runs after channel creation
 or deletion, default channel changes and each successful file upload or deletion, including queued
 uploads. A sync failure produces a warning and leaves the completed operation
-intact. Retry manually with `sync`. There is no background polling. Run
-`sync` to pick up remote changes on an otherwise idle device.
+intact. Retry manually with `sync`.
+
+With automatic sync enabled, the interactive app also merges when it opens,
+when you switch to that account or enable the setting, and every five minutes
+while open. It waits for an idle worker and no open dialog. Scheduled attempts
+have a 90-second timeout and retry at the next interval. After a manual merge,
+the next check is due in five minutes. One-shot commands leave no background
+process running. Disable Auto sync before restoring an older index if you
+want to review the restored state before the next merge.
 
 Sync compares each channel and each file with its ordered parts against the
 last shared revision. It excludes file contents, queue paths, sessions, the

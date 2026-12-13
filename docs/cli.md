@@ -7,6 +7,12 @@ Use `uv run mtdrive --version` to check the installed version. Append
 Use positive numeric IDs from MTDrive for accounts, channels, jobs and backup
 messages. Numeric arguments must fit in a signed 64-bit integer. File IDs are text.
 
+## Interactive mode
+
+Use `uv run --extra tui mtdrive interactive` or `uv run --extra tui mtdrive -i`
+for the [full-screen terminal interface](interactive.md). Interactive mode
+requires terminal input and output. Use one-shot commands for scripts.
+
 ## Accounts
 
 ```sh
@@ -64,11 +70,16 @@ ID first. A metadata backup cannot recreate deleted documents.
 ```sh
 uv run mtdrive ls
 uv run mtdrive ls --channel 123456789 --limit 10
+uv run mtdrive ls --sort name
+uv run mtdrive ls --sort name-desc --limit 20
 ```
 
 `ls` reads saved file metadata for the active account from SQLite. It shows
 the default channel unless you pass `--channel` and lists the newest files
-first. Use the displayed file ID with `mtdrive download`.
+first. Choose `--sort newest`, `name` (A–Z), `name-desc` (Z–A), `largest` or
+`smallest`. Name sorting ignores case and compares numbers by value, placing
+`Day2.mkv` before `Day10.mkv` in ascending order. The limit applies after
+sorting. Use the displayed file ID with `mtdrive download`.
 
 ## Upload and download
 
@@ -86,6 +97,12 @@ a 5 GB file uses three documents of 2 GB, 2 GB, and 1 GB.
 [TechLabTools](https://pypi.org/project/techlabtools/) transfers each document
 using up to `--workers` parallel connections (default four), including files
 stored as one document. Telethon uses `cryptg` for encryption acceleration.
+
+For ordinary and non-premium rate limits on an upload chunk, MTDrive
+pauses new sends for the document and retries the same chunk automatically.
+Each chunk allows up to five retries and each requested wait can be up to
+300 seconds. A longer wait or exhausted retries stop the upload. A queued
+job remains pending. Ctrl+C can interrupt the wait.
 
 Download defaults to the original filename in the current directory. The
 destination directory must exist and the destination file must be new.
@@ -150,11 +167,51 @@ next run. A per-account lock prevents simultaneous runs and removals.
 | Uploads | `uploadqueue list` | `uploadqueue start` | `uploadqueue remove JOB_ID` |
 | Downloads | `downloadqueue list` | `downloadqueue start` | `downloadqueue remove JOB_ID` |
 
+## Shared Drives
+
+Replace `CHANNEL_ID` with the numeric ID from `channel list` (owner) or
+`shared discover` (member). Replace `FILE_ID` with an ID from `shared ls`.
+
+Owner commands post a new revision to all subscribers immediately.
+
+```sh
+uv run mtdrive shared enable CHANNEL_ID
+uv run mtdrive shared list
+uv run mtdrive shared disable CHANNEL_ID
+```
+
+Enable publishes or republishes the current file index. Disable posts a
+marker. It leaves membership, history and documents intact. Manage membership
+in Telegram.
+
+Member commands use the member's own account.
+
+```sh
+uv run mtdrive shared discover
+uv run mtdrive shared connect CHANNEL_ID
+uv run mtdrive shared list
+uv run mtdrive shared refresh CHANNEL_ID
+uv run mtdrive shared ls CHANNEL_ID --search lesson --sort name
+uv run mtdrive shared download CHANNEL_ID FILE_ID --output ./lesson.mkv --workers 4
+uv run mtdrive shared queue CHANNEL_ID FILE_ID --output ./another.mkv --workers 2
+uv run mtdrive downloadqueue start
+uv run mtdrive shared disconnect CHANNEL_ID
+```
+
+`shared ls` uses cached metadata and accepts the same sort choices as `ls`.
+Search and sort are optional. Both download commands accept an optional
+output filename and worker count. Downloads recheck the current membership
+and file revision. See [Shared Drives](shared.md) for privacy and recovery.
+
 ## Backup, restore and sync
 
 See [Backup, restore and sync](recovery.md) for the complete commands and
 conflict examples. Use `backup` for historical snapshots, `restore` for a
 selected snapshot and `sync` for changes across devices.
+
+`sync auto on` enables sync after local changes and scheduled merges while
+interactive mode is open. `sync auto off` disables both for the current
+account on this device. Neither command starts a background service.
 
 ## Exit codes
 

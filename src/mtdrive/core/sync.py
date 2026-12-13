@@ -4,6 +4,9 @@ import hashlib
 import io
 import json
 import logging
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
@@ -30,6 +33,36 @@ class SyncResult:
     automatic: bool
 
 
+class SyncConflict(RuntimeError):
+    """An unresolved merge, with the comparison available to callers."""
+
+    def __init__(self, result: SyncResult):
+        self.result = result
+        super().__init__("Sync conflicts: " + ", ".join(result.conflicts))
+
+
+SyncObserver = Callable[[int, str, SyncResult | BaseException | None], None]
+_observer: ContextVar[SyncObserver | None] = ContextVar("sync_observer", default=None)
+
+
+@contextmanager
+def observe(callback: SyncObserver) -> Iterator[None]:
+    """Report sync start (None) and outcome, including nested automatic syncs."""
+    token = _observer.set(callback)
+    try:
+        yield
+    finally:
+        _observer.reset(token)
+
+
+def _report(account_id, mode, outcome):
+    if callback := _observer.get():
+        try:
+            callback(account_id, mode, outcome)
+        except Exception:
+            logger.exception("Sync observer failed")
+
+
 @dataclass(frozen=True)
 class RestoreResult:
     message_id: int
@@ -40,6 +73,11 @@ class RestoreResult:
 
 def _auto_path(account_id: int) -> Path:
     return account_directory(account_id) / "auto-sync"
+
+
+def is_automatic() -> bool:
+    """Return the current device's preference without contacting Telegram."""
+    return _auto_path(require_active_account()).exists()
 
 
 def set_automatic(enabled: bool) -> None:
@@ -56,11 +94,7 @@ async def after_change(account_id: int, client: TelegramClient | None = None) ->
     try:
         if not _auto_path(account_id).exists():
             return
-        if client is None:
-            async with connect_account(account_id=account_id) as connection:
-                await _sync(account_id, connection, "sync", None)
-        else:
-            await _sync(account_id, client, "sync", None)
+        await _run(account_id, "sync", None, client)
     except Exception as error:
         logger.warning("Change saved but automatic sync failed: %s", error)
 
@@ -173,9 +207,22 @@ async def synchronize(mode: str = "sync", *, prefer: str | None = None) -> SyncR
         raise ValueError("Unknown sync mode.")
     if prefer not in (None, "local", "remote") or (prefer and mode != "sync"):
         raise ValueError("Conflict preference requires two-way sync.")
-    account_id = require_active_account()
-    async with connect_account(account_id=account_id) as client:
-        return await _sync(account_id, client, mode, prefer)
+    return await _run(require_active_account(), mode, prefer)
+
+
+async def _run(account_id, mode, prefer, client=None) -> SyncResult:
+    _report(account_id, mode, None)
+    try:
+        if client is None:
+            async with connect_account(account_id=account_id) as connection:
+                result = await _sync(account_id, connection, mode, prefer)
+        else:
+            result = await _sync(account_id, client, mode, prefer)
+    except BaseException as exc:
+        _report(account_id, mode, exc)
+        raise
+    _report(account_id, mode, result)
+    return result
 
 
 async def _sync(account_id, client, mode, prefer):
@@ -200,7 +247,7 @@ async def _sync(account_id, client, mode, prefer):
     if mode == "status":
         return SyncResult(revision, outgoing, incoming, conflicts, automatic)
     if conflicts:
-        raise RuntimeError("Sync conflicts: " + ", ".join(conflicts))
+        raise SyncConflict(SyncResult(revision, outgoing, incoming, conflicts, automatic))
     if mode == "push" and incoming:
         raise RuntimeError("Remote changes pending. Pull or merge before pushing.")
     if mode != "pull" and (outgoing or not head):
@@ -209,6 +256,19 @@ async def _sync(account_id, client, mode, prefer):
     new = State(merged, remote, revision, channel.id)
     if new != local:
         sync_db.apply(account_id, local, new)
+        if incoming:
+            from . import shared
+
+            # Only notify publishers for channels whose files changed on pull.
+            touched = {
+                record["channel_id"]
+                for key in local.records.keys() | merged.keys()
+                if key.startswith("f:") and local.records.get(key) != merged.get(key)
+                for record in (local.records.get(key), merged.get(key))
+                if record and merged.get(f"c:{record['channel_id']}")
+            }
+            for channel_id in touched:
+                await shared.after_change(account_id, channel_id, client)
     return SyncResult(revision, 0 if mode == "pull" else outgoing, incoming, (), automatic)
 
 

@@ -21,6 +21,8 @@ class TransferJob:
     file_id: str
     channel_id: int | None
     caption: str | None
+    drive_id: int | None = None
+    digest: str | None = None
 
 
 def list_pending(account_id: int, *, kind: str | None = None) -> list[TransferJob]:
@@ -137,6 +139,13 @@ async def run_item(
     """
     path = Path(job.path)
     file_id = job.file_id
+    if job.drive_id is not None:
+        from . import shared
+
+        return str(await shared.download(
+            job.drive_id, file_id, output=path, workers=job.workers,
+            progress=progress, account_id=account_id, digest=job.digest,
+        ))
     if job.kind == "upload":
         # A previous run may have committed the upload before removing this job.
         if db_manager.get_file(account_id, file_id) is not None:
@@ -166,11 +175,24 @@ JobProgress = Callable[[TransferJob], AbstractContextManager[storage.TransferPro
 
 
 async def run_pending(
-    account_id: int, *, kind: str | None = None, progress: JobProgress | None = None
+    account_id: int,
+    *,
+    kind: str | None = None,
+    progress: JobProgress | None = None,
+    item_ids: set[int] | None = None,
 ) -> AsyncIterator[tuple[TransferJob, str]]:
-    """Yield committed results in order. Close the iterator if stopping early."""
+    """Yield committed results in queue order, optionally for specific pending IDs.
+
+    Validate the full selection under the queue lock before running any job.
+    Close the iterator if stopping early to release the lock.
+    """
     with queue_lock(account_id):
-        for job in list_pending(account_id, kind=kind):
+        jobs = list_pending(account_id, kind=kind)
+        if item_ids is not None:
+            jobs = [job for job in jobs if job.id in item_ids]
+            if len(jobs) != len(item_ids):
+                raise ValueError("The selected jobs are no longer pending.")
+        for job in jobs:
             try:
                 result = None
                 reporter = progress(job) if progress else nullcontext()

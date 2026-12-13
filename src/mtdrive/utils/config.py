@@ -5,7 +5,7 @@ from pathlib import Path
 from .ui.console import terminal_log_handler
 
 
-def setup_logging() -> None:
+def setup_logging(*, terminal: bool = True) -> None:
     """Configure Rich terminal warnings and a rotating diagnostic logfile.
 
     Returns:
@@ -26,6 +26,7 @@ def setup_logging() -> None:
             datefmt="%Y-%m-%d %H:%M:%S",
         )
     )
-    logging.basicConfig(
-        level=logging.DEBUG, handlers=[terminal_log_handler(), file_handler], force=True
-    )
+    handlers = [file_handler]
+    if terminal:
+        handlers.append(terminal_log_handler())
+    logging.basicConfig(level=logging.DEBUG, handlers=handlers, force=True)

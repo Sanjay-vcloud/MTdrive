@@ -1,4 +1,5 @@
 import asyncio
+import sys
 from sqlite3 import Error as DatabaseError
 
 from telethon.errors import RPCError
@@ -15,9 +16,12 @@ def run() -> int:
     Returns:
         Zero on success, one on failure, or 130 on interruption.
     """
-    args = create_parser().parse_args()
+    argv = sys.argv[1:]
+    if argv[:1] == ["-i"]:
+        argv[0] = "interactive"
+    args = create_parser().parse_args(argv)
     try:
-        setup_logging()
+        setup_logging(terminal=args.command != "interactive")
         asyncio.run(args.handler(args))
     except (
         NotImplementedError,

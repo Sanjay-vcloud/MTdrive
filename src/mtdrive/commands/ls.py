@@ -13,5 +13,5 @@ async def ls_command(args: Namespace) -> None:
     Returns:
         None.
     """
-    channel, files = list_files(args.channel, args.limit)
+    channel, files = list_files(args.channel, args.limit, sort=args.sort)
     files_table(channel.name, channel.channel_id, files)

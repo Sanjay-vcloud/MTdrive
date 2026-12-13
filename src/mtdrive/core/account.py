@@ -61,13 +61,19 @@ def get_account_status() -> tuple[int | None, list[AccountDetails]]:
 
 async def add_account(login: "Login") -> tuple[str | None, int]:
     """Authenticate with the supplied callback and return the first name and ID."""
-    from .telegram_client import connect_account
+    from .telegram_client import add_session
 
-    async with connect_account(login=login, addacc=True) as client:
-        me = await client.get_me()
-        if me is None:
-            raise RuntimeError("Failed to retrieve the logged-in Telegram user.")
-        return me.first_name, me.id
+    user = await add_session(login)
+    return user.first_name, user.id
+
+
+def select_saved_account(account_id: int) -> None:
+    """Select a locally logged-in account. Network operations verify its identity."""
+    from .db_manager import set_active_account
+
+    if not _session_path(account_id).is_file():
+        raise RuntimeError(f"No saved Telegram session for account {account_id}.")
+    set_active_account(account_id)
 
 
 async def switch_account(account_id: int) -> None:

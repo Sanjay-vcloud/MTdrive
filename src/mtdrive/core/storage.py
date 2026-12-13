@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -10,7 +11,7 @@ from sqlite3 import Row
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from techlabtools import fast_download, fast_upload
+from techlabtools import fast_download
 from telethon import errors, types
 
 from . import db_manager
@@ -22,6 +23,7 @@ from .channel import (
 )
 from .sync import after_change
 from .telegram_client import connect_account
+from .upload_transport import fast_upload
 
 DEFAULT_WORKERS = 4
 CHUNK_SIZE = 2_000_000_000  # 2 GB per Telegram document
@@ -33,6 +35,7 @@ logger = logging.getLogger(__name__)
 class TransferPhase(StrEnum):
     PREPARE = "prepare"
     UPLOAD = "upload"
+    WAIT = "wait"
     SAVE = "save"
     CLEANUP = "cleanup"
     DOWNLOAD = "download"
@@ -51,14 +54,51 @@ class FileSummary:
     created_at: str
 
 
+def file_totals() -> tuple[int, int]:
+    """Count files and bytes indexed for the active account."""
+    return db_manager.file_totals(require_active_account())
+
+
+class FileSort(StrEnum):
+    NEWEST = "newest"
+    NAME = "name"
+    NAME_DESC = "name-desc"
+    LARGEST = "largest"
+    SMALLEST = "smallest"
+
+
+def filename_key(name: str) -> tuple[str | int, ...]:
+    """Compare text case-insensitively and numeric runs by value."""
+    return tuple(
+        int(part) if index % 2 else part
+        for index, part in enumerate(re.split(r"(\d+)", name.casefold()))
+    )
+
+
 def list_files(
-    channel_id: int | None = None, limit: int | None = None
+    channel_id: int | None = None, limit: int | None = None, *, sort: str = FileSort.NEWEST
 ) -> tuple[Channel, list[FileSummary]]:
-    """Return the selected channel and its files, newest first."""
+    """Order the selected channel's files before applying the optional limit."""
+    order = FileSort(sort)
+    if limit is not None and limit < 1:
+        raise ValueError("File limit must be a positive integer.")
     account_id = require_active_account()
     channel = channel_summary(resolve_storage_channel(account_id, channel_id))
-    rows = db_manager.list_files(account_id, channel.channel_id, limit)
-    return channel, [FileSummary(**row) for row in rows]
+    rows = db_manager.list_files(
+        account_id, channel.channel_id, limit if order == FileSort.NEWEST else None
+    )
+    files = [FileSummary(**row) for row in rows]
+    order_files(files, order)
+    return channel, files[:limit]
+
+
+def order_files(files: list[FileSummary], sort: str) -> None:
+    """Apply a display order to a newest-first personal or shared listing."""
+    order = FileSort(sort)
+    if order in (FileSort.NAME, FileSort.NAME_DESC):
+        files.sort(key=lambda f: filename_key(f.filename), reverse=order == FileSort.NAME_DESC)
+    elif order in (FileSort.LARGEST, FileSort.SMALLEST):
+        files.sort(key=lambda f: f.size_bytes, reverse=order == FileSort.LARGEST)
 
 
 def validate_upload_source(source: Path) -> None:
@@ -168,6 +208,10 @@ async def upload(
                         str(directory / str(index)),
                         name=name,
                         connection_count=workers,
+                        on_wait=(
+                            (lambda done, _: progress(TransferPhase.WAIT, completed + done, total))
+                            if progress else None
+                        ),
                         progress_bar_function=(
                             (
                                 lambda done, _: progress(
@@ -218,6 +262,8 @@ async def upload(
                         )
                 raise
             await after_change(account_id, client)
+            from .shared import after_change as publish_shared
+            await publish_shared(account_id, channel["channel_id"], client)
 
     return file_id
 
@@ -328,6 +374,13 @@ async def download(
     output = resolve_download_destination(file["filename"], output)
 
     target = types.InputPeerChannel(channel["channel_id"], channel["access_hash"])
+    async with connect_account(account_id=account_id) as client:
+        return await _receive(client, target, file, parts, output, workers, progress)
+
+
+async def _receive(client, target, file, parts, output, workers, progress) -> Path:
+    """Verify documents before publishing either personal or shared downloads."""
+    file_id = file["file_id"]
     with TemporaryDirectory(prefix=".mtdrive-download-", dir=output.parent) as temp:
         directory = Path(temp)
 
@@ -335,32 +388,32 @@ async def download(
         completed = 0
         if progress:
             progress(TransferPhase.DOWNLOAD, completed, total)
-        async with connect_account(account_id=account_id) as client:
-            for part in parts:
-                message_id = part["message_id"]
-                message = await client.get_messages(target, ids=message_id)
-                if message is None or message.document is None:
-                    raise RuntimeError(f"Telegram document {message_id} is missing.")
-                await fast_download(
-                    client,
-                    message,
-                    download_folder=str(directory),
-                    name=str(part["part_index"]),
-                    connection_count=workers,
-                    progress_bar_function=(
-                        (
-                            lambda done, _: progress(
-                                TransferPhase.DOWNLOAD, completed + done, total
-                            )
+        for part in parts:
+            message_id = part["message_id"]
+            message = await client.get_messages(target, ids=message_id)
+            if message is None or message.document is None:
+                raise RuntimeError(f"Telegram document {message_id} is missing.")
+            if isinstance(getattr(message.document, "size", None), int) and message.document.size != part["size_bytes"]:
+                raise RuntimeError(f"Telegram document {message_id} has an unexpected size.")
+            await fast_download(
+                client,
+                message,
+                download_folder=str(directory),
+                name=str(part["part_index"]),
+                connection_count=workers,
+                progress_bar_function=(
+                    (
+                        lambda done, _: progress(
+                            TransferPhase.DOWNLOAD, completed + done, total
                         )
-                        if progress
-                        else None
-                    ),
-                )
-                completed += part["size_bytes"]
-                if progress:
-                    progress(TransferPhase.DOWNLOAD, completed, total)
-
+                    )
+                    if progress
+                    else None
+                ),
+            )
+            completed += part["size_bytes"]
+            if progress:
+                progress(TransferPhase.DOWNLOAD, completed, total)
         if progress:
             progress(TransferPhase.VERIFY, 0, None)
         assembled = directory / "assembled"
@@ -442,4 +495,6 @@ async def delete_files(
                 ) from error
             db_manager.delete_file(account_id, selected_id, file_id)
             await after_change(account_id, client)
+            from .shared import after_change as publish_shared
+            await publish_shared(account_id, selected_id, client)
             yield file_id

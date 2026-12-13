@@ -8,12 +8,14 @@ from .commands.backup import backup_command
 from .commands.delete import delete_command
 from .commands.download import download_command
 from .commands.init import init_command
+from .commands.interactive import interactive_command
 from .commands.ls import ls_command
+from .commands.shared import shared_command
 from .commands.status import status_command
 from .commands.sync import restore_command, sync_command
 from .commands.upload import upload_command
 from .core.channel import DEFAULT_CHANNEL_NAME
-from .core.storage import DEFAULT_WORKERS
+from .core.storage import DEFAULT_WORKERS, FileSort
 
 
 def positive_int(value: str) -> int:
@@ -45,12 +47,43 @@ def create_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mtdrive",
         description="Personal file storage backed by Telegram.",
+        epilog="Use mtdrive -i as a shortcut for mtdrive interactive.",
     )
 
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
     commands = parser.add_subparsers(dest="command", required=True)
+
+    commands.add_parser(
+        "interactive", help="Open the terminal interface (shortcut: -i)"
+    ).set_defaults(handler=interactive_command)
+
+    shared = commands.add_parser("shared", help="Publish or browse read-only shared drives")
+    shared.set_defaults(handler=shared_command)
+    actions = shared.add_subparsers(dest="shared_action", required=True)
+    for action, help_text in {
+        "enable": "Publish this channel's file index to all members and enable updates",
+        "disable": "Post a disabled marker (does not remove Telegram members or history)",
+        "list": "List locally connected and published drives",
+        "discover": "Find shared indexes in joined private channels",
+        "connect": "Connect a read-only drive and cache its index",
+        "refresh": "Verify access and update a connected drive",
+        "disconnect": "Remove the local shared index without leaving Telegram",
+        "ls": "Browse cached shared files",
+        "download": "Download a verified shared file",
+        "queue": "Add a shared download to the normal queue",
+    }.items():
+        command = actions.add_parser(action, help=help_text, description=help_text)
+        if action not in ("discover", "list"):
+            command.add_argument("channel_id", type=positive_int)
+        if action == "ls":
+            command.add_argument("--search", default="", help="Filter by filename or file ID")
+            command.add_argument("--sort", choices=list(FileSort), default=FileSort.NEWEST)
+        if action in ("download", "queue"):
+            command.add_argument("file_id")
+            command.add_argument("--output", type=Path)
+            command.add_argument("--workers", type=positive_int, default=DEFAULT_WORKERS)
 
     # init command
     init = commands.add_parser("init", help="Set up the default storage channel")
@@ -141,6 +174,10 @@ def create_parser() -> argparse.ArgumentParser:
     )
     files.add_argument(
         "--limit", type=positive_int, help="Maximum number of files to show"
+    )
+    files.add_argument(
+        "--sort", choices=list(FileSort), default=FileSort.NEWEST,
+        help="Order before limiting results (name: A-Z, name-desc: Z-A, default: newest)",
     )
     files.set_defaults(handler=ls_command)
 

@@ -479,6 +479,15 @@ def record_file(
         )
 
 
+def file_totals(account_id: int) -> tuple[int, int]:
+    """Return the indexed file count and byte total across all channels."""
+    with get_connection(account_id) as conn:
+        count, size = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM files"
+        ).fetchone()
+    return count, size
+
+
 def list_files(
     account_id: int, channel_id: int, limit: int | None = None
 ) -> list[sqlite3.Row]:
@@ -580,6 +589,15 @@ def _queue_connection(account_id: int) -> Iterator[sqlite3.Connection]:
                     OR (kind = 'download' AND channel_id IS NULL AND caption IS NULL))
             )
         """)
+        # Optional extension for existing queue databases. Personal downloads
+        # keep their original schema and never resolve a shared file by ID.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS shared_downloads (
+                job_id INTEGER PRIMARY KEY REFERENCES transfer_jobs(id) ON DELETE CASCADE,
+                drive_id INTEGER NOT NULL CHECK (drive_id > 0),
+                digest TEXT NOT NULL
+            )
+        """)
         yield conn
 
 
@@ -592,6 +610,7 @@ def enqueue_transfer(
     file_id: str,
     channel_id: int | None = None,
     caption: str | None = None,
+    shared: tuple[int, str] | None = None,
 ) -> int:
     """Insert an upload or download job and return its queue ID.
 
@@ -615,6 +634,10 @@ def enqueue_transfer(
         """,
             (kind, path, workers, file_id, channel_id, caption),
         )
+        if shared is not None:
+            if kind != "download":
+                raise ValueError("Shared drives are read-only.")
+            conn.execute("INSERT INTO shared_downloads VALUES (?, ?, ?)", (cursor.lastrowid, *shared))
         return cursor.lastrowid
 
 
@@ -631,8 +654,9 @@ def list_transfers(account_id: int, *, kind: str | None = None) -> list[sqlite3.
     with _queue_connection(account_id) as conn:
         return conn.execute(
             """
-            SELECT id, kind, path, workers, file_id, channel_id, caption
-            FROM transfer_jobs WHERE (? IS NULL OR kind = ?) ORDER BY id
+            SELECT id, kind, path, workers, file_id, channel_id, caption, drive_id, digest
+            FROM transfer_jobs LEFT JOIN shared_downloads ON job_id=id
+            WHERE (? IS NULL OR kind = ?) ORDER BY id
         """,
             (kind, kind),
         ).fetchall()

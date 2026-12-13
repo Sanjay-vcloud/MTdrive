@@ -12,6 +12,18 @@ main.py → cli.py → commands/ → core/ → SQLite and Telegram
                        └────→ utils/ui/ → Rich
 ```
 
+## Interactive adapter
+
+The interactive command lazily imports `tui/app.py`. Textual is installed
+only with the `tui` extra. Navigation and layout live in `tui/navigation.py`
+and `tui/drive.tcss`. Dialogs handle terminal input. `tui/operations.py` runs
+async actions in Textual workers. Both interfaces use the same core services.
+The interactive scheduler in `tui/sync_monitor.py` uses the same operation
+worker as foreground commands. The task-local `sync.observe` callback reports
+the account, mode and start or outcome of each sync, including those triggered
+by file and channel changes. The queue runner accepts an optional set of job IDs to isolate immediate
+transfers from earlier jobs and still holds the normal per-account lock.
+
 ## Using the core from Python
 
 With an active account and a default channel, a script can read local metadata
@@ -79,6 +91,7 @@ before starting Python. Files are created as needed.
     └── <account-id>/
         ├── MTDrive.session
         ├── metadata.db
+        ├── shared.db
         ├── queue-lock.db
         ├── auto-sync
         └── before-restore-<suffix>/
@@ -90,6 +103,8 @@ before starting Python. Files are created as needed.
 | `global.db` | `accounts` stores profiles and local login flags. `app_settings` stores the active ID. |
 | `metadata.db` | `channels` → `files` → `file_parts` associates a file with ordered Telegram message IDs. Foreign keys cascade deletions. |
 | `metadata.db` | `transfer_jobs` holds the per-account queue. `sync_state` stores the baseline and revision. `sync_deleted` records deleted IDs. |
+| `shared.db` | Local channel subscriptions, cached member indexes and publisher revision checksums. |
+| `metadata.db` | Optional `shared_downloads` rows bind queued job IDs to shared channels and expected checksums. |
 | `queue-lock.db` | A separate SQLite transaction serializes queue runs and removals. |
 
 The `auto-sync` marker enables sync for the device and account. The session
@@ -98,8 +113,8 @@ file contains authentication material. Keep the entire directory private.
 ## Development checks
 
 ```sh
-uv sync --locked
-uv run --locked python -m unittest discover -s tests -v
+uv sync --locked --extra tui
+uv run --locked --extra tui python -m unittest discover -s tests -v
 uv run --locked python -m compileall -q src/mtdrive tests
 uv run --locked mtdrive --help
 ```
@@ -109,6 +124,9 @@ With a populated virtual environment, run
 temporary SQLite databases and simulated Telegram clients. Setting a temporary
 data directory alone does not prevent network calls.
 
+- [Textual Pilot tests](../tests/test_tui.py) simulate keyboard and mouse
+  interactions, confirmation dialogs and transfer cancellation. Without the
+  optional extra, UI tests skip and the launcher still checks the install hint.
 - [CLI workflows](../tests/test_cli.py) exercise the entry point with temporary
   SQLite databases, simulated Telegram requests and mocked transfer functions.
   They cover exit codes, dry runs, channel defaults and multipart integrity.

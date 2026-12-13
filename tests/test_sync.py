@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from mtdrive.core import account, backup, channel, db_manager as db, storage, sync, sync_db
+from mtdrive.core import account, backup, channel, db_manager as db, shared, storage, sync, sync_db
 
 
 class Telegram:
@@ -81,6 +81,35 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
             file, parts = db.get_file(1, "first")
             self.assertEqual(file["sha256"], "whole")
             self.assertEqual([p["message_id"] for p in parts], [12, 13])
+
+    async def test_sync_observer_reports_remote_changes_and_automatic_merges(self):
+        await self.seed()
+        events = []
+        with self.device("a"):
+            sync.set_automatic(True)
+            self.add("second")
+            with sync.observe(lambda *event: events.append(event)):
+                await sync.after_change(1, self.remote)
+        self.assertEqual(events[0], (1, "sync", None))
+        self.assertEqual(events[1][2].outgoing, 1)
+        with self.device("b"):
+            with sync.observe(lambda *event: events.append(event)):
+                result = await sync.synchronize()
+            self.assertEqual(result.incoming, 1)
+            self.assertEqual(events[-1], (1, "sync", result))
+            self.assertIsNotNone(db.get_file(1, "second"))
+            await sync.synchronize("status")
+            self.assertEqual(len(events), 4)
+
+    async def test_pull_notifies_only_changed_shared_channel(self):
+        await self.seed()
+        with self.device("b"):
+            self.add("from-b")
+            await sync.synchronize()
+        with self.device("a"), patch.object(shared, "after_change") as publish:
+            await sync.synchronize("pull")
+            await sync.synchronize()
+            publish.assert_awaited_once_with(1, 22, self.remote)
 
     async def test_two_way_merge_and_deletion(self):
         await self.seed()

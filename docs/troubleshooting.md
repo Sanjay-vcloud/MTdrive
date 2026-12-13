@@ -20,6 +20,28 @@ uv run mtdrive channel list
 | Saved session missing | Verify the data directory. A restored index or registry cannot authenticate a user. Sign in on the new device. |
 | No default channel | Choose a saved channel with `uv run mtdrive channel set-default CHANNEL_ID`. On a first installation run `uv run mtdrive init`. On a second device pull or restore first. You can also select a registered channel with `--channel`. |
 
+## Interactive terminal
+
+If the launcher reports missing Textual, run `uv run --extra tui mtdrive -i`.
+Use a real terminal with both input and output attached. Over SSH, request a
+terminal and remember that the picker sees paths on the remote computer.
+Press Ctrl+P to find an action when the toolbar is narrow. Press **Ctrl+C** to stop a
+running operation or **Ctrl+Q** to quit. Confirm with **Stop** or **Stop and
+quit**. In an input form these shortcuts discard the form without submitting
+it. Unfinished transfers remain queued. Allow time for connection cleanup.
+
+**Add account** asks for a phone number before connecting. Each interactive
+sign-in network step has a 30-second timeout. The timer does not include time
+spent entering your code or password. Press Esc to cancel a pending sign-in,
+check connectivity and retry. Restart an already-running interface after
+updating MTDrive to load the connection fix.
+
+On **Accounts**, highlight the desired account and click **Switch** or press
+Enter. The Active column identifies the selected account. The interactive
+switch works offline. The one-shot `account switch` command still verifies the
+session online. If Telegram does not finish verifying a saved session within
+30 seconds, check connectivity and retry. This timeout does not limit transfers.
+
 ## Files and queues
 
 **An upload fails before transferring.** Check that the source is a nonempty
@@ -39,6 +61,13 @@ file before removing the pending job or choosing another destination.
 and that the index belongs to the correct account. The downloader checks
 the ordered parts and assembled output before publishing the file. Retain
 your independent copy while investigating.
+
+**Telegram requests a wait on SaveBigFilePartRequest.** This can happen
+during large batches on non-premium accounts. MTDrive waits automatically
+for short upload limits. If you see a failure on an older version, restart
+the updated app and select **Queue → Start / retry** once. Completed jobs
+stay completed. The interrupted file starts over. If Telegram requests more
+than five minutes, wait the full requested time before restarting the queue.
 
 **The queue is locked or stops at one job.** Let any running transfer finish.
 A lock database can remain on disk after a normal run. Avoid deleting it.
